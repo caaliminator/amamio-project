@@ -63,21 +63,15 @@
       Need an account? <span>Ask your administrator.</span>
     </p>
 
+    {% if demo %}
     <details class="login-demo">
       <summary>Demo accounts</summary>
       <table>
-        <tr><td>Super Admin</td><td>superadmin / super123</td></tr>
-        <tr><td>Admin</td><td>admin / admin123</td></tr>
-        <tr><td>Receiving Team Head</td><td>receiving / recv123</td></tr>
-        <tr><td>Production Team Head</td><td>production / prod123</td></tr>
-        <tr><td>Packing Team Head</td><td>packing / pack123</td></tr>
-        <tr><td>Packing Team Member</td><td>packer1 / member123</td></tr>
-        <tr><td>Assets Maintenance Head</td><td>assets / assets123</td></tr>
-        <tr><td>Finance Admin</td><td>finance / finance123</td></tr>
-        <tr><td>Customer Service Admin</td><td>service / service123</td></tr>
-        <tr><td>Sales Marketing Admin</td><td>marketing / market123</td></tr>
+        {% for label, username, password in demo %}<tr><td>{{ label }}</td><td>{{ username }} / {{ password }}</td></tr>
+        {% endfor %}
       </table>
     </details>
+    {% endif %}
   </section>
 </div>
 

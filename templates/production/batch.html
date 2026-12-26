@@ -27,8 +27,8 @@
 <div class="record-head">
   <div>
     <div class="record-code">{{ rec.batch_no }}</div>
-    <h1 class="record-title">{{ rec.product_name }}</h1>
-    <div class="muted small">Batch of {{ rec.batch_size|qty(rec.unit) }} · produced {{ rec.production_date }} · expires {{ rec.expiry_date }}</div>
+    <h1 class="record-title">{{ rec.title }}</h1>
+    <div class="muted small">Batch of {{ rec.planned_text }} · produced {{ rec.production_date }} · expires {{ rec.expiry_date }}</div>
   </div>
   <span class="badge {{ rec.badge }}">{{ rec.status_label }}</span>
 </div>
@@ -39,11 +39,32 @@
 
 {% set steps = rec.steps or [] %}
 
+{# The sizes of a batch that fills several (planned, and made when done). #}
+{% macro sizes_card(done=false) %}
+{% if rec.sizes|length > 1 %}
+<div class="card mb">
+  <div class="card-title">Sizes in this batch</div>
+  <div class="table-wrap"><table class="table" data-no-filter>
+    <thead><tr><th>Size</th><th class="num">Planned</th>{% if done %}<th class="num">Made</th>{% endif %}</tr></thead>
+    <tbody>{% for o in rec.sizes %}
+      <tr><td>{{ o.product_name }}</td><td class="num">{{ o.planned_qty|qty(o.unit) }}</td>{% if done %}<td class="num">{{ o.actual_qty|qty(o.unit) }}</td>{% endif %}</tr>
+    {% endfor %}</tbody>
+  </table></div>
+</div>
+{% endif %}
+{% endmacro %}
+{# Where the honey comes from: each container, then what was in none. #}
+{% macro honey_rows(key, loose) %}
+{% if rec.containers or loose %}
+<dt>Honey from</dt><dd>{% for p in rec.containers %}{% if can('honey') %}<a href="{{ url_for('honey.container', container_id=p.honey_container_id) }}">{{ p.code }}</a>{% else %}{{ p.code }}{% endif %} {{ p[key]|qty('kg') }}{% if p.moisture_pct is not none %} ({{ p.moisture_pct }}%){% endif %}{{ ', ' if not loop.last or loose }}{% endfor %}{% if loose %}{{ loose|qty('kg') }} with containers not recorded{% endif %}</dd>
+{% endif %}
+{% endmacro %}
+
 {% if rec.stage == 'dispensing' %}
-  <div class="next-action">
+  <div class="next-action" data-whats-next>
     <div class="next-action-text">
       <b>Next: sign off dispensing &amp; weighing</b>
-      <span>Weigh each of the {{ (rec.dispensing or [])|length }} ingredient(s), then record who weighed and who checked.</span>
+      <span>{{ page_next.text }}</span>
     </div>
     <a class="btn btn-primary" href="{{ url_for('production.dispensing', batch_id=rec.id) }}">Sign off dispensing</a>
   </div>
@@ -120,17 +141,17 @@
   {% endif %}
 
 {% elif rec.stage == 'finish' %}
-  <div class="next-action">
+  <div class="next-action" data-whats-next>
     <div class="next-action-text">
       <b>Next: yield and QA release</b>
-      <span>All {{ steps|length }} steps are signed. Record the end time, the actual yield and the QA's final disposition.</span>
+      <span>{{ page_next.text }}</span>
     </div>
     <a class="btn btn-primary" href="{{ url_for('production.finish', batch_id=rec.id) }}">Finish the batch</a>
   </div>
   {% if shortages %}
   <div class="card mb" style="border-color: rgba(236,125,108,.45)">
     <div class="card-title">Not enough stock to finish yet</div>
-    <p class="muted small">{% for s in shortages %}{{ s.name }}: needs {{ s.required|qty(s.unit) }}, {{ s.available|qty(s.unit) }} on hand{{ '; ' if not loop.last }}{% endfor %}.</p>
+    <p class="muted small">{% for s in shortages %}{{ s.name }}: needs {{ s.required|qty(s.unit) }}, {{ s.available|qty(s.unit) }} on hand{{ '; ' if not loop.last }}{% endfor %}. {{ advice }}{% if can('catalog') and shortages|selectattr('source', 'equalto', 'leftover')|list %} <a href="{{ url_for('catalog.materials') }}">Open Materials</a>{% endif %}</p>
   </div>
   {% endif %}
 
@@ -146,10 +167,12 @@
     {% if rec.remarks %}<p class="muted small mt">{{ rec.remarks }}</p>{% endif %}
   </div>
   <div class="figures mb">
-    <div class="figure"><div class="figure-label">Theoretical yield</div><div class="figure-value">{{ rec.theoretical_yield|qty }}<small>{{ rec.unit }}</small></div></div>
-    <div class="figure {{ 'is-good' if rec.disposition == 'APPROVED' else 'is-bad' }}"><div class="figure-label">Actual yield</div><div class="figure-value">{{ rec.actual_yield|qty }}<small>{{ rec.unit }}</small></div></div>
-    <div class="figure"><div class="figure-label">{{ 'Added to stock' if rec.disposition == 'APPROVED' else 'Logged as damage' }}</div><div class="figure-value">{{ rec.actual_yield|qty }}<small>{{ rec.unit }}</small></div></div>
+    {% set unit = rec.unit if rec.sizes|length == 1 else 'pcs' %}
+    <div class="figure"><div class="figure-label">Theoretical yield</div><div class="figure-value">{{ rec.theoretical_yield|qty }}<small>{{ unit }}</small></div></div>
+    <div class="figure {{ 'is-good' if rec.disposition == 'APPROVED' else 'is-bad' }}"><div class="figure-label">Actual yield</div><div class="figure-value">{{ rec.actual_yield|qty }}<small>{{ unit }}</small></div></div>
+    <div class="figure"><div class="figure-label">{{ 'Added to stock' if rec.disposition == 'APPROVED' else 'Logged as damage' }}</div><div class="figure-value">{{ rec.actual_yield|qty }}<small>{{ unit }}</small></div></div>
   </div>
+  {{ sizes_card(true) }}
   <div class="card mb">
     <div class="card-title">Batch details</div>
     <dl class="review-list">
@@ -157,23 +180,39 @@
       <dt>Ended</dt><dd>{{ (rec.end_at or '')[:16]|replace('T', ' ') or '—' }}</dd>
       <dt>Test date</dt><dd>{{ rec.test_date or '—' }}</dd>
       <dt>Test result date</dt><dd>{{ rec.test_result_date or '—' }}</dd>
-      <dt>Ingredients</dt><dd>{% for l in rec.dispensing or [] %}{{ l.ingredient }} {{ l.theoretical_qty|qty(l.unit) }}{{ ', ' if not loop.last }}{% endfor %}</dd>
+      <dt>Ingredients used</dt><dd>{% for l in rec.dispensing or [] %}{{ l.ingredient }} {{ (l.theoretical_qty if l.actual_qty is none or l.actual_qty is not defined else l.actual_qty)|qty(l.unit) }}{{ ', ' if not loop.last }}{% endfor %}</dd>
+      {{ honey_rows('used_kg', rec.honey_unrecorded_used_kg) }}
+      {% if rec.byproducts %}
+      <dt>Leftover powder kept</dt><dd>{% for b in rec.byproducts %}{{ b.name }} {{ b.qty|qty(b.unit) }}{{ ', ' if not loop.last }}{% endfor %}<br>
+        <span class="muted small">At no cost: {{ rec.title }} carries the whole cost of this batch.</span></dd>
+      {% endif %}
       <dt>Procedure</dt><dd>{{ steps|length }} steps signed</dd>
     </dl>
   </div>
   {% if can('production') %}
   <a class="btn btn-ghost btn-sm mb" href="{{ url_for('production.retention_new', batch_id=rec.id) }}">{{ icon('retention', 14) }} Keep a retention sample</a>
   {% endif %}
+  {% if can('costing') %}
+  <a class="btn btn-ghost btn-sm mb" href="{{ url_for('costing.batch', batch_id=rec.id) }}">{{ icon('reports', 14) }} Cost and possible income</a>
+  {% endif %}
 
 {% else %}
   <div class="card mb"><p class="muted">This batch was cancelled before it was finished. No stock was moved.</p></div>
+{% endif %}
+
+{% if rec.status == 'In Progress' %}
+{{ sizes_card() }}
+{% if rec.containers or rec.honey_unrecorded_kg %}
+<div class="card mb"><dl class="review-list">{{ honey_rows('kg', rec.honey_unrecorded_kg) }}</dl>
+  {% if rec.containers %}<p class="form-hint">Reserved for this batch until it is finished or cancelled.</p>{% endif %}</div>
+{% endif %}
 {% endif %}
 
 <div class="flex gap-sm wrap" style="display:flex;flex-wrap:wrap;gap:8px">
   <a class="btn btn-ghost btn-sm" href="{{ url_for('production.batch_print', batch_id=rec.id) }}">{{ icon('printer', 14) }} Print BMR</a>
   {% if rec.status == 'In Progress' %}
   <form method="post" action="{{ url_for('production.cancel', batch_id=rec.id) }}"
-        data-confirm="Cancel batch {{ rec.batch_no }}? Nothing has been taken from stock yet.">
+        data-confirm="Cancel batch {{ rec.batch_no }}? Nothing has been taken from stock yet{{ ', and its honey is freed' if rec.containers }}.">
     <button class="btn btn-ghost btn-sm" type="submit">Cancel batch</button>
   </form>
   {% endif %}

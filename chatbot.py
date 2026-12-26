@@ -15,7 +15,10 @@ chatbot_bp = Blueprint("chatbot", __name__)
 @module_required("chatbot")
 def ask():
     if request.is_json:
-        question = (request.get_json(silent=True) or {}).get("question", "")
+        sent = request.get_json(silent=True)
+        question = sent.get("question") if isinstance(sent, dict) else ""
     else:
         question = request.form.get("question", "")
+    if not isinstance(question, str):
+        question = ""
     return jsonify({"answer": ai.chatbot_answer(question)})

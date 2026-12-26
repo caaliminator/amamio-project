@@ -3,6 +3,15 @@
 {% block content %}
 <a class="back-link" href="{{ url_for('packing.index') }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Packing &amp; Dispatch</span></a>
 
+{% if not channels %}
+<div class="card"><div class="empty">
+  <div class="empty-icon">{{ icon('users', 30) }}</div>
+  <div class="empty-title">No packing team yet</div>
+  <p class="muted">{{ no_team }}</p>
+  {% if can('packing_teams') %}<a class="btn btn-primary" href="{{ url_for('packing_teams.index') }}">Packing Teams</a>{% endif %}
+</div></div>
+{% else %}
+
 {% macro product_card(line) %}
 <div class="line-card" data-line>
   <div class="line-card-head">
@@ -11,16 +20,13 @@
   </div>
   <div class="form-row">
     <label class="form-label">Product <span class="req">*</span></label>
-    <select name="product_id" required class="js-product">
+    {# How many the team holds is written in by the script below: it depends on the platform. #}
+    <select name="product_id" required class="js-item" data-kind="product">
       <option value="">Choose a product…</option>
       {% for p in products %}
-      {% set out = p.stock <= 0 %}
-      <option value="{{ p.id }}" data-stock="{{ p.stock }}" data-unit="{{ p.unit }}"
-              {% if out %}disabled data-out="1" class="opt-out"{% endif %}
-              {{ 'selected' if line and line.product_id == p.id|string and not out }}>{{ p.name }} — {{ 'OUT OF STOCK' if out else (p.stock|qty) ~ ' ' ~ p.unit ~ ' in stock' }}</option>
+      <option value="{{ p.id }}" data-name="{{ p.label }}" data-unit="{{ p.unit }}" {{ 'selected' if line and line.product_id == p.id|string }}>{{ p.label }}</option>
       {% endfor %}
     </select>
-    <div class="form-hint">Products shown in <span class="out-word">red</span> have no stock and can't be packed.</div>
   </div>
   <div class="form-grid cols-2">
     <div class="form-row">
@@ -34,7 +40,31 @@
   </div>
   <div class="form-row">
     <label class="form-label">Note</label>
-    <input type="text" name="line_notes" maxlength="120" value="{{ line.notes if line else '' }}" placeholder="Optional — e.g. cracked lid on 1 jar">
+    <input type="text" name="line_notes" maxlength="120" value="{{ line.notes if line else '' }}" placeholder="Optional, e.g. cracked lid on 1 jar">
+  </div>
+</div>
+{% endmacro %}
+
+{% macro material_card(line) %}
+<div class="line-card" data-line>
+  <div class="line-card-head">
+    <span class="line-card-num">Packing material</span>
+    <button type="button" class="line-remove" data-remove-line aria-label="Remove">&times;</button>
+  </div>
+  <div class="form-grid cols-2">
+    <div class="form-row">
+      <label class="form-label">Material <span class="req">*</span></label>
+      <select name="material_id" required class="js-item" data-kind="material">
+        <option value="">Choose a material…</option>
+        {% for m in materials %}
+        <option value="{{ m.id }}" data-name="{{ m.name }}" data-unit="{{ m.unit }}" {{ 'selected' if line and line.material_id == m.id|string }}>{{ m.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="form-row">
+      <label class="form-label">Used <span class="req">*</span></label>
+      <div class="big-field"><input type="number" name="material_qty" min="0.01" step="any" required inputmode="decimal" value="{{ line.qty if line else '' }}"><span class="unit js-unit">pcs</span></div>
+    </div>
   </div>
 </div>
 {% endmacro %}
@@ -42,32 +72,35 @@
 <form method="post" class="wizard" data-wizard data-wizard-start="{{ start }}" id="packForm"
       data-submit-label="Save as packed" data-cancel="{{ url_for('packing.index') }}">
 
-  <section class="wz-step" data-title="Which channel is this for?">
-    <div class="choice-grid cols-3" data-review-label="Channel">
-      {% set subs = {'VIP': 'VIP / wholesale buyers', 'Shopee': 'Shopee orders', 'TikTok': 'TikTok Shop orders', 'Lazada': 'Lazada orders', 'Walk-in': 'Store & walk-in buyers'} %}
+  <section class="wz-step" data-title="Which platform is this for?">
+    <div class="choice-grid cols-3" data-review-label="Platform">
       {% for ch in channels %}
       <label class="choice"><input type="radio" name="channel" value="{{ ch }}" required data-autonext {{ 'checked' if form.channel == ch }}>
         <span class="choice-card"><span class="choice-icon">{{ icon('packing', 20) }}</span>
-        <span><span class="choice-title">{{ ch }}</span><span class="choice-sub">{{ subs.get(ch, '') }}</span></span></span></label>
+        <span><span class="choice-title">{{ ch }}</span><span class="choice-sub">{{ data[ch].team }}</span></span></span></label>
       {% endfor %}
     </div>
+    {% if channels|length < all_channels|length %}
+    <p class="muted small mt-sm">{{ 'Your team packs these platforms only.' if current_user.role == 'packing_member' else 'A platform without a team can\'t be packed yet.' }}</p>
+    {% endif %}
   </section>
 
-  <section class="wz-step" data-title="Who packed it?">
+  <section class="wz-step" id="whoStep" data-title="Who packed it?">
     <div class="wz-body">
       <div class="form-grid cols-2">
         <div class="form-row">
-          <label class="form-label" for="packer_id">Packed by <span class="req">*</span></label>
+          <label class="form-label" for="packer_id">Main packer <span class="req">*</span></label>
           {% if picks_packer %}
           <select id="packer_id" name="packer_id" required>
             {% for u in packers %}
-            <option value="{{ u.id }}" {{ 'selected' if (form.packer_id or me.id|string) == u.id|string }}>{{ u.name }}</option>
+            <option value="{{ u.id }}" {% if u.role == 'packing_member' %}data-team="{{ u.packing_team_id or 0 }}"{% endif %} {{ 'selected' if (form.packer_id or me.id|string) == u.id|string }}>{{ u.name }}</option>
             {% endfor %}
           </select>
+          <div class="form-hint">Packers of the platform's team only.</div>
           {% else %}
           {# A packer always records packing as themselves. #}
           <input type="text" id="packer_id" name="packed_by_display" value="{{ with_position(me.id) }}" readonly
-                 class="locked-field" aria-readonly="true" data-review-label="Packed by">
+                 class="locked-field" aria-readonly="true">
           <div class="form-hint">Recorded under your account.</div>
           {% endif %}
         </div>
@@ -76,20 +109,51 @@
           <input type="date" id="pack_date" name="pack_date" required value="{{ form.pack_date or today }}" max="{{ today }}">
         </div>
       </div>
+      <div class="form-row" id="assistants">
+        <div class="form-label">Who helped?</div>
+        {% for team, people in members %}
+        <div class="tick-grid" data-team="{{ team.id }}" hidden>
+          {% for u in people %}
+          <label class="tick-tile"><input type="checkbox" name="assistant_id" value="{{ u.id }}" disabled {{ 'checked' if u.id|string in helpers }}>
+            <span>{{ icon('check', 14) }}</span><b>{{ u.name }}</b></label>
+          {% endfor %}
+        </div>
+        {% endfor %}
+        <div class="form-hint" id="assistantHint">Optional. The items packed count for the main packer.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wz-step" id="ordersStep" data-title="Which orders is it for?"
+           data-hint="All optional, but it is how the orders still to pack are counted.">
+    <div class="wz-body">
       <div class="form-row">
-        <label class="form-label" for="order_ref">Order reference</label>
-        <input type="text" id="order_ref" name="order_ref" maxlength="60" value="{{ form.order_ref or '' }}" placeholder="Optional — e.g. Shopee order no. or a batch of orders">
+        <label class="form-label" for="packing_request_id">Packing request</label>
+        <select id="packing_request_id" name="packing_request_id">
+          <option value="">Not for a packing request</option>
+          {% for r in asked %}
+          <option value="{{ r.id }}" data-channel="{{ r.channel }}" data-refs="{{ r.order_refs }}"
+                  data-left='{{ r.progress.lines|selectattr("not_packed")|list|tojson }}'
+                  {{ 'selected' if form.packing_request_id == r.id|string }}>{{ r.request_no }} · {{ (r.progress.not_packed|qty ~ ' still to pack') if r.progress.not_packed else 'all packed' }}{% if r.order_refs %} · {{ r.order_refs|truncate(40) }}{% endif %}</option>
+          {% endfor %}
+        </select>
+        <div class="form-hint">The request whose orders you packed. The stock always comes from the team's packing stock.</div>
       </div>
       {% if orders %}
       <div class="form-row">
-        <label class="form-label" for="sales_order_id">For a sales order?</label>
+        <label class="form-label" for="sales_order_id">Or a sales order</label>
         <select id="sales_order_id" name="sales_order_id">
-          <option value="">No</option>
+          <option value="">Not for a sales order</option>
           {% for o in orders %}<option value="{{ o.id }}" {{ 'selected' if form.sales_order_id == o.id|string }}>SO-{{ o.id }} · {{ o.customer_name }}</option>{% endfor %}
         </select>
-        <div class="form-hint">A confirmed sales order already took the stock out, so packing it won't take it out again.</div>
+        <div class="form-hint">A confirmed sales order already took its products out of stock, so packing it won't take them out again.</div>
       </div>
       {% endif %}
+      <div class="form-row">
+        <label class="form-label" for="order_ref">Order reference</label>
+        <input type="text" id="order_ref" name="order_ref" maxlength="120" value="{{ form.order_ref or '' }}" placeholder="e.g. Shopee order no., or a batch of orders">
+        <div class="form-hint">Add it if you have it. It is what you search by when a customer asks.</div>
+      </div>
     </div>
   </section>
 
@@ -99,10 +163,16 @@
       {% for line in (lines or [none]) %}{{ product_card(line) }}{% endfor %}
     </div>
     <button type="button" class="add-line mt-sm" id="addLine">{{ icon('plus', 15) }} Add another product</button>
+    <div class="section-label mt">Packing materials used</div>
+    <p class="muted small">Optional. Boxes, tape or bubble wrap, taken from the team's packing stock.</p>
+    <div class="line-cards" id="materialCards">
+      {% for line in used %}{{ material_card(line) }}{% endfor %}
+    </div>
+    <button type="button" class="add-line mt-sm" id="addMaterial">{{ icon('plus', 15) }} Add a packing material</button>
   </section>
 
   <section class="wz-step" data-title="Check and save" data-review
-           data-hint="Saving marks the run as packed and takes the items out of finished-goods stock.">
+           data-hint="Saving marks the run as packed and takes the items out of the team's packing stock.">
     <div class="wz-body">
       <div class="form-row">
         <label class="form-label" for="remarks">Remarks</label>
@@ -113,86 +183,169 @@
 </form>
 
 <template id="lineTpl">{{ product_card(none) }}</template>
+<template id="materialTpl">{{ material_card(none) }}</template>
 
 <script>
 (function () {
-  var cards = document.getElementById("lineCards");
-  var tpl = document.getElementById("lineTpl");
+  var DATA = {{ data|tojson }};
+  var form = document.getElementById("packForm");
+  var cards = document.getElementById("lineCards"), materials = document.getElementById("materialCards");
   var step = document.getElementById("productsStep");
-  function sync(card) {
-    var sel = card.querySelector("select");
-    var opt = sel.options[sel.selectedIndex];
-    var unit = (opt && opt.getAttribute("data-unit")) || "pcs";
-    card.querySelectorAll(".js-unit").forEach(function (u) { u.textContent = unit; });
+  var order = document.getElementById("sales_order_id"), asked = document.getElementById("packing_request_id");
+  var packer = document.getElementById("packer_id"), orderRef = document.getElementById("order_ref");
+  function platform() { var c = form.querySelector("[name=channel]:checked"); return (c && DATA[c.value]) || null; }
+  function forOrder() { return !!(order && order.value); }
+  function chosen(sel) { return sel.options[sel.selectedIndex]; }
+  function num(card, name) { return parseFloat(card.querySelector("[name=" + name + "]").value) || 0; }
+
+  // Every picker shows what the platform's team holds.  A product of a
+  // confirmed sales order left the stock when the order was confirmed.
+  function showStock(root) {
+    var p = platform();
+    root.querySelectorAll("select.js-item").forEach(function (sel) {
+      var kind = sel.getAttribute("data-kind"), free = kind === "product" && forOrder();
+      Array.prototype.forEach.call(sel.options, function (o) {
+        if (!o.value) return;
+        var held = p ? p[kind][o.value] || 0 : 0, out = !free && !held;
+        o.textContent = o.getAttribute("data-name") + (free || !p ? "" :
+          " — " + (out ? "none with the team" : held + " " + o.getAttribute("data-unit") + " with the team"));
+        o.disabled = !!p && out && !o.selected;
+        o.className = out ? "opt-out" : "";
+      });
+    });
   }
   function renumber() {
-    var all = cards.querySelectorAll("[data-line]");
-    all.forEach(function (c, i) {
-      c.querySelector(".line-card-num").textContent = "Product " + (i + 1);
-      c.querySelector("[data-remove-line]").style.visibility = all.length > 1 ? "" : "hidden";
-      sync(c);
+    [[cards, "Product ", 1], [materials, "Packing material ", 0]].forEach(function (g) {
+      var all = g[0].querySelectorAll("[data-line]");
+      all.forEach(function (c, i) {
+        c.querySelector(".line-card-num").textContent = g[1] + (i + 1);
+        c.querySelector("[data-remove-line]").style.visibility = all.length > g[2] ? "" : "hidden";
+        var unit = chosen(c.querySelector("select")).getAttribute("data-unit") || "pcs";
+        c.querySelectorAll(".js-unit").forEach(function (u) { u.textContent = unit; });
+      });
     });
   }
-  // Out-of-stock products can't be picked — except for a confirmed sales
-  // order, whose stock was already taken out when it was confirmed.
-  var linkedOrder = document.getElementById("sales_order_id");
-  function applyStockRule(root) {
-    var forOrder = !!(linkedOrder && linkedOrder.value);
-    (root || cards).querySelectorAll("option[data-out]").forEach(function (o) {
-      o.disabled = !forOrder;
-      if (!forOrder && o.selected) o.parentNode.value = "";
-    });
+  function add(list, tplId) {
+    var node = document.getElementById(tplId).content.firstElementChild.cloneNode(true);
+    list.appendChild(node); showStock(node); renumber();
+    return node;
   }
-  if (linkedOrder) linkedOrder.addEventListener("change", function () {
-    applyStockRule(); renumber();
+
+  // Only the platform's team can be the main packer or help, and only the
+  // platform's requests can be packed.
+  function syncPlatform() {
+    var p = platform(), team = p ? String(p.id) : "", helpers = 0;
+    var ch = form.querySelector("[name=channel]:checked");
+    if (packer.tagName === "SELECT") {
+      Array.prototype.forEach.call(packer.options, function (o) {
+        var t = o.getAttribute("data-team");
+        o.disabled = o.hidden = !!(p && t !== null && t !== team);
+        if (o.disabled && o.selected) packer.value = "{{ me.id }}";
+      });
+    }
+    document.querySelectorAll("#assistants [data-team]").forEach(function (g) {
+      var mine = g.getAttribute("data-team") === team;
+      g.hidden = !mine;
+      g.querySelectorAll("input").forEach(function (i) {
+        var main = packer.tagName === "SELECT" && i.value === packer.value;
+        i.disabled = !mine || main;
+        i.closest("label").hidden = main;
+        if (mine && !main) helpers += 1;
+      });
+    });
+    document.getElementById("assistantHint").textContent = helpers
+      ? "Optional. Teammates only. The items packed count for the main packer."
+      : "There is no one else in " + (p ? p.team : "the team") + ".";
+    Array.prototype.forEach.call(asked.options, function (o) {
+      if (!o.value) return;
+      o.disabled = o.hidden = !ch || o.getAttribute("data-channel") !== ch.value;
+      if (o.disabled && o.selected) asked.value = "";
+    });
+    showStock(form);
+  }
+  form.addEventListener("change", function (e) {
+    if (e.target.name === "channel" || e.target === packer) syncPlatform();
+    if (e.target === order) { if (order.value) asked.value = ""; showStock(form); }
+    if (e.target === asked && asked.value) {
+      if (order) order.value = "";
+      var o = chosen(asked), left = JSON.parse(o.getAttribute("data-left") || "[]");
+      if (!orderRef.value) orderRef.value = (o.getAttribute("data-refs") || "").slice(0, 120);
+      // Nothing typed yet: start from what is left to pack.
+      var empty = Array.prototype.every.call(cards.querySelectorAll("select"), function (s) { return !s.value; });
+      if (empty && left.length) {
+        cards.innerHTML = "";
+        left.forEach(function (l) {
+          var c = add(cards, "lineTpl");
+          c.querySelector("select").value = l.item_id;
+          c.querySelector("[name=qty]").value = l.not_packed;
+        });
+      }
+      showStock(form);
+    }
+    renumber();
   });
-  applyStockRule();
-  document.getElementById("addLine").addEventListener("click", function () {
-    var node = tpl.content.firstElementChild.cloneNode(true);
-    applyStockRule(node);
-    cards.appendChild(node); renumber(); node.querySelector("select").focus();
-  });
-  cards.addEventListener("click", function (e) {
+  document.getElementById("addLine").addEventListener("click", function () { add(cards, "lineTpl").querySelector("select").focus(); });
+  document.getElementById("addMaterial").addEventListener("click", function () { add(materials, "materialTpl").querySelector("select").focus(); });
+  step.addEventListener("click", function (e) {
     var b = e.target.closest("[data-remove-line]");
     if (b) { b.closest("[data-line]").remove(); renumber(); }
   });
-  cards.addEventListener("change", function (e) {
-    if (e.target.tagName === "SELECT") sync(e.target.closest("[data-line]"));
-  });
-  renumber();
+  syncPlatform(); renumber();
 
-  // Packing more than is in stock is caught here, before saving.
-  step.addEventListener("wz:validate", function (e) {
-    var need = {}, names = {}, stock = {}, problem = "";
-    cards.querySelectorAll("[data-line]").forEach(function (c) {
-      var sel = c.querySelector("select"), opt = sel.options[sel.selectedIndex];
+  // Packing more than the team holds is caught here, before saving.
+  function totals(list, fields) {
+    var out = {};
+    list.querySelectorAll("[data-line]").forEach(function (c) {
+      var sel = c.querySelector("select");
       if (!sel.value) return;
-      need[sel.value] = (need[sel.value] || 0) + (parseFloat(c.querySelector("[name=qty]").value) || 0);
-      names[sel.value] = opt.textContent.split(" — ")[0];
-      stock[sel.value] = parseFloat(opt.getAttribute("data-stock")) || 0;
+      var row = out[sel.value] = out[sel.value] || { name: chosen(sel).getAttribute("data-name"), qty: 0 };
+      fields.forEach(function (f) { row.qty += num(c, f); });
     });
-    var linked = document.getElementById("sales_order_id");
-    if (linked && linked.value) return;
-    Object.keys(need).forEach(function (id) {
-      if (!problem && need[id] > stock[id]) problem = "Only " + stock[id] + " " + names[id] + " in stock — you entered " + need[id] + ".";
+    return out;
+  }
+  step.addEventListener("wz:validate", function (e) {
+    var p = platform(), problem = "";
+    if (!p) return;
+    [["product", totals(cards, ["qty", "damaged_qty"]), forOrder()],
+     ["material", totals(materials, ["material_qty"]), false]].forEach(function (g) {
+      if (g[2]) return;
+      Object.keys(g[1]).forEach(function (id) {
+        var held = p[g[0]][id] || 0, row = g[1][id];
+        if (!problem && row.qty > held) problem = p.team + " holds " + held + " " + row.name + ". This run takes " + row.qty +
+          ". Ask Production for more on a packing request.";
+      });
     });
     if (problem) { e.preventDefault(); e.detail.message = problem; }
   });
 
+  function line(dt, dd) { return "<dt>" + window.IMS.esc(dt) + "</dt><dd>" + window.IMS.esc(dd) + "</dd>"; }
+  document.getElementById("whoStep").reviewHtml = function () {
+    var names = Array.prototype.map.call(form.querySelectorAll("[name=assistant_id]:checked:not(:disabled)"),
+      function (i) { return i.closest("label").textContent.trim(); });
+    return line("Main packer", packer.tagName === "SELECT" ? chosen(packer).textContent : packer.value) +
+      line("Helped by", names.join(", ") || "No one") + line("Pack date", document.getElementById("pack_date").value);
+  };
+  document.getElementById("ordersStep").reviewHtml = function () {
+    return (asked.value ? line("Packing request", chosen(asked).textContent) : "") +
+      (forOrder() ? line("Sales order", chosen(order).textContent) : "") +
+      line("Order reference", orderRef.value.trim() || "Not given. Add it if you have it.");
+  };
   step.reviewHtml = function () {
-    var esc = window.IMS.esc, out = [], total = 0;
+    var out = "", total = 0;
     cards.querySelectorAll("[data-line]").forEach(function (c) {
-      var sel = c.querySelector("select"), opt = sel.options[sel.selectedIndex];
+      var sel = c.querySelector("select"), d = num(c, "damaged_qty");
       if (!sel.value) return;
-      var q = parseFloat(c.querySelector("[name=qty]").value) || 0;
-      var d = parseFloat(c.querySelector("[name=damaged_qty]").value) || 0;
-      total += q;
-      out.push("<dt>" + esc(opt.textContent.split(" — ")[0]) + "</dt><dd>" + q + " packed" +
-        (d ? " · " + d + " damaged" : "") + "</dd>");
+      total += num(c, "qty");
+      out += line(chosen(sel).getAttribute("data-name"), num(c, "qty") + " packed" + (d ? " · " + d + " damaged" : ""));
     });
-    out.push("<dt>Total packed</dt><dd>" + total + " item(s)</dd>");
-    return out.join("");
+    out += line("Total packed", total + " item(s)");
+    materials.querySelectorAll("[data-line]").forEach(function (c) {
+      var sel = c.querySelector("select");
+      if (sel.value) out += line(chosen(sel).getAttribute("data-name"), num(c, "material_qty") + " " + (chosen(sel).getAttribute("data-unit") || "") + " used");
+    });
+    return out;
   };
 })();
 </script>
+{% endif %}
 {% endblock %}

@@ -74,7 +74,8 @@
       <tbody>
         {% for r in risks %}
         <tr>
-          <td>{{ r.name }} <span class="muted">{{ r.unit }}</span></td>
+          <td>{{ r.name }} <span class="muted">{{ r.unit }}</span>
+            {% if r.amount_needed %}<div class="muted small">Incomplete — amount needed in the recipe of {{ r.amount_needed|join(', ') }}</div>{% endif %}</td>
           <td><span class="badge {{ risk_badge.get(r.risk, 'badge-muted') }}">{{ r.risk | upper }}</span></td>
           <td class="text-right">{{ r.current_stock }}</td>
           <td class="text-right">{{ r.reorder_level }}</td>

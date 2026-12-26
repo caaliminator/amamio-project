@@ -35,6 +35,8 @@ def read_picture(upload):
     try:
         img = Image.open(BytesIO(data))
         img.load()
+    except Image.DecompressionBombError:
+        return None, "The picture is too large. Use one of at most 100 megapixels."
     except (UnidentifiedImageError, OSError, ValueError):
         return None, "That file isn't a picture. Use a JPG or PNG photo or screenshot."
     if img.format not in FORMATS:
@@ -85,6 +87,8 @@ def read_attachment(upload):
     try:
         img = Image.open(BytesIO(data))
         img.load()
+    except Image.DecompressionBombError:
+        return None, "%s is too large. Use a picture of at most 100 megapixels." % name
     except (UnidentifiedImageError, OSError, ValueError):
         return None, "%s isn't a picture or a PDF." % name
     if img.format not in FORMATS:

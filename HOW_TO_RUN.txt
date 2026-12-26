@@ -25,10 +25,15 @@ RUN
 
   To use it from phones / tablets on the same Wi-Fi (e.g. scanning QR codes
   on the floor), start it like this instead — it prints the address to open:
-        Windows:        set AMAMIO_HOST=0.0.0.0 && python run.py
+        Windows:        set "AMAMIO_HOST=0.0.0.0" && python run.py
         macOS / Linux:  AMAMIO_HOST=0.0.0.0 python run.py
   (Debug mode is switched off automatically when it is reachable from the
-  network. For a permanent install use a real server, e.g. gunicorn app:app.)
+  network.) Give every account its own password first: the start screen lists
+  the ones that still have the password printed below.
+
+  Start it once per data folder. A second start says "Amamio is already
+  running". A real server is fine too, with ONE worker process (threads are
+  no problem), e.g. gunicorn -w 1 --threads 8 app:app
 
 VERIFY (optional)
         python smoke_test.py
@@ -45,6 +50,8 @@ DEMO LOGINS (username / password)
         assets     / assets123    Assets Maintenance Head
 
   Change these before the system is used for real: Users > Reset password.
+  The sign-in page lists them only on this computer (localhost), and each one
+  only until its password is changed.
 
 EVERYDAY USE
   After signing in, Home shows the few things your role does. Every
@@ -89,6 +96,9 @@ NOTES
   - To reset everything, stop the app and delete the data/ folder, then run
     again.
   - Everything runs offline — no database server and no internet needed.
-  - In production set a real secret key before starting:
-        Windows:        set AMAMIO_SECRET_KEY=some-long-random-string
-        macOS / Linux:  export AMAMIO_SECRET_KEY=some-long-random-string
+  - The key that signs the sessions is made at the first start and kept in
+    data/secret.key. Keep it private; deleting it signs everybody out. To use
+    your own, set AMAMIO_SECRET_KEY before starting.
+  - "A data file can't be read" means a file in the data/ folder is open in
+    another program or damaged. Nothing is saved over it: close the program,
+    or put back a copy from a backup.

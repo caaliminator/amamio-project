@@ -45,7 +45,7 @@
     </div>
     <div class="form-row">
       <label class="form-label">Est. unit cost (₱)</label>
-      <input type="number" name="est_unit_cost" min="0" step="0.01" inputmode="decimal" value="{{ line.est_unit_cost if line else '0.00' }}" placeholder="0.00" class="js-cost">
+      <input type="number" name="est_unit_cost" min="0" step="0.0001" inputmode="decimal" value="{{ line.est_unit_cost if line else '0.00' }}" placeholder="0.00" class="js-cost">
     </div>
   </div>
   <div class="form-grid cols-2">
@@ -167,7 +167,7 @@
   var grand = document.getElementById("grandTotal");
   function peso(v) { return "₱" + v.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function lineTotal(c) {
-    return (parseFloat(c.querySelector(".js-qty").value) || 0) * (parseFloat(c.querySelector(".js-cost").value) || 0);
+    return window.IMS.centavos((parseFloat(c.querySelector(".js-qty").value) || 0) * (parseFloat(c.querySelector(".js-cost").value) || 0));
   }
   function update() {
     var sum = 0;

@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% block title %}{{ req.request_no }}{% endblock %}
+{% block content %}
+{# How many are ordered now, per product not all packed yet. #}
+{% macro ordered_now(form) %}
+  <div class="form-grid cols-2">
+    {% for l in lower %}
+    <div class="form-row"><label class="form-label" for="{{ form }}_ordered_{{ l.id }}">{{ l.name }}</label>
+      <input type="number" id="{{ form }}_ordered_{{ l.id }}" name="ordered_{{ l.id }}" min="{{ '%.10g'|format(l.packed) }}" max="{{ '%.10g'|format(l.ordered_qty) }}" step="1" inputmode="numeric"
+             value="{{ l.typed if doing == form and l.typed is not none else '%.10g'|format(l.ordered_qty) }}">
+      <div class="form-hint">{{ l.ordered_qty|qty(l.unit) }} ordered, {{ l.packed|qty }} packed.</div></div>
+    {% endfor %}
+  </div>
+{% endmacro %}
+<a class="back-link" href="{{ url_for('packing_requests.index') }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Packing Requests</span></a>
+
+<div class="record-head">
+  <div>
+    <div class="record-code">{{ req.request_no }}</div>
+    <h1 class="record-title">Packing stock for {{ req.channel }}</h1>
+    <div class="muted small">{{ req.team_name }} · needed by {{ req.needed_by|longdate }}{% if is_open and req.needed_by < today %} · <b class="num-bad">Overdue</b>{% endif %}{% if req.order_refs %} · {{ req.order_refs }}{% endif %}</div>
+    <div class="muted small">Asked by {{ req.requested_by_name }}, {{ created_at }}{% if req.notes %} · {{ req.notes }}{% endif %}</div>
+  </div>
+  <span class="st-chip tone-{{ tone }}">{{ req.status }}</span>
+</div>
+
+{% if req.decided_by_name and req.decision_note %}
+<div class="card mb"><b>{{ req.decided_by_name }}, {{ decided_at }}</b><p style="margin:4px 0 0">{{ req.decision_note }}</p></div>
+{% endif %}
+
+{% if can_pack and progress.not_packed %}
+<div class="next-action" data-whats-next>
+  <div class="next-action-text"><b>{{ progress.not_packed|qty }} still to pack</b><span>{{ page_next.text }}</span></div>
+  {% if can('packing') %}<a class="btn {{ 'btn-primary' if can_pack_now and req.status != waiting else 'btn-ghost' }}" href="{{ url_for('packing.new', request=req.id) }}">Record packing</a>{% endif %}
+  {% if can_ask_rest %}<a class="btn {{ 'btn-ghost' if can_pack_now else 'btn-primary' }}" href="{{ url_for('packing_requests.new', rest=req.id) }}">Ask for the rest</a>{% endif %}
+  {% for r in rest_asked %}<a class="btn btn-ghost" href="{{ url_for('packing_requests.detail', request_id=r.id) }}">Open {{ r.request_no }}</a>{% endfor %}
+</div>
+{% endif %}
+
+{% if releases %}<form method="post" action="{{ url_for('packing_requests.release', request_id=req.id) }}" class="pk-release">
+<input type="hidden" name="seen" value="{{ seen }}">{% endif %}
+<div class="card mb">
+  <div class="card-title">{{ 'What to release' if releases else 'What was asked for' }}</div>
+  <div class="table-wrap"><table class="table" data-no-filter data-no-paginate>
+    <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Asked for</th><th class="num">Released</th>
+      {% if releases %}<th class="num">On hand</th><th>Release now</th>{% else %}<th class="num">Packed</th>{% endif %}</tr></thead>
+    <tbody>
+      {% for l in lines %}
+      <tr>
+        <td class="wrap">{{ l.name }}{% if l.reason %}<span class="cell-sub">{{ l.reason }}</span>{% endif %}</td>
+        <td class="num">{{ l.ordered_qty|qty(l.unit) if l.item_type == 'product' else '—' }}</td>
+        <td class="num">{{ l.requested_qty|qty(l.unit) }}</td>
+        <td class="num">{{ l.released_qty|qty }}</td>
+        {% if releases %}
+        <td class="num {{ 'num-bad' if l.on_hand < l.left }}">{{ l.on_hand|qty }}</td>
+        <td>{% if l.left %}
+          <input type="number" name="release_{{ l.id }}" min="0" max="{{ '%.10g'|format(l.give) }}" data-left="{{ '%.10g'|format(l.left) }}" step="{{ '1' if l.item_type == 'product' else 'any' }}" inputmode="decimal"
+                 value="{{ l.give_text }}" aria-label="Release {{ l.name }}">
+          {% if l.item_type == 'material' and l.lots %}
+          <select name="lot_{{ l.id }}" aria-label="Batch of {{ l.name }}">
+            {% for b in l.lots %}<option value="{{ b.batch_no }}" {{ 'selected' if l.lot == b.batch_no }}>Batch {{ b.batch_no }} · {{ b.remaining|qty }} left</option>{% endfor %}
+            {% if l.loose > 0 %}<option value="" {{ 'selected' if l.lot == '' }}>No batch no. · {{ l.loose|qty }}</option>{% endif %}
+          </select>
+          {% endif %}
+        {% else %}<span class="muted">All released</span>{% endif %}</td>
+        {% else %}
+        <td class="num">{{ done[l.item_id].packed|qty if l.item_type == 'product' else '—' }}</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% if releases %}
+  <div class="form-row mt">
+    <label class="form-label" for="note">Remark</label>
+    <input type="text" id="note" name="note" maxlength="300" value="{{ typed.note if doing == 'release' }}" placeholder="Needed when you release less than was asked for">
+  </div>
+  <button class="btn btn-primary" type="submit" data-confirm="Release this stock?" data-confirm-text="It leaves the main stock and goes to {{ req.team_name }}." data-confirm-label="Release">Approve and release</button>
+  {% endif %}
+</div>
+{% if releases %}</form>
+<script>
+// Releasing less than was asked for needs a remark: say so before sending.
+(function () {
+  var form = document.querySelector(".pk-release"), note = form.querySelector("[name=note]");
+  function sync() {
+    note.required = Array.prototype.some.call(form.querySelectorAll("[data-left]"), function (i) {
+      return (parseFloat(i.value) || 0) < parseFloat(i.getAttribute("data-left"));
+    });
+  }
+  form.addEventListener("input", sync); sync();
+})();
+</script>{% endif %}
+
+{% if releases and req.status == waiting %}
+<form class="card mb" method="post" action="{{ url_for('packing_requests.reject', request_id=req.id) }}">
+  <div class="card-title">Can't release it?</div>
+  <div class="form-row"><label class="form-label" for="reject_reason">Reason <span class="req">*</span></label>
+    <input type="text" id="reject_reason" name="reason" maxlength="300" required value="{{ typed.reason if doing == 'reject' }}" placeholder="The packing team sees this"></div>
+  <button class="btn btn-danger" type="submit">Reject the request</button>
+</form>
+{% endif %}
+{% if can_close %}
+<form class="card mb" method="post" action="{{ url_for('packing_requests.close', request_id=req.id) }}">
+  <div class="card-title">Not waiting for the rest?</div>
+  <p class="muted small">Close the request. What was released stays with the team.{% if lower %} If fewer are ordered now, correct the numbers too: the orders still count as not yet packed until you do.{% endif %}</p>
+  {% if lower %}{{ ordered_now('close') }}{% endif %}
+  <div class="form-row"><label class="form-label" for="close_reason">Reason <span class="req">*</span></label>
+    <input type="text" id="close_reason" name="reason" maxlength="300" required value="{{ typed.reason if doing == 'close' }}"></div>
+  <button class="btn btn-ghost" type="submit">Close the request</button>
+</form>
+{% endif %}
+{% if lower %}
+<details class="card mb" {{ 'open' if doing == 'ordered' }}>
+  <summary>Fewer ordered than this?</summary>
+  <form method="post" action="{{ url_for('packing_requests.change_ordered', request_id=req.id) }}" class="mt-sm">
+    <p class="muted small">The customer cancelled, or it was typed wrong: enter how many are ordered now. It can't go below what is packed.{% if is_open %} What is still to be released goes down with it.{% endif %}</p>
+    {{ ordered_now('ordered') }}
+    <div class="form-row"><label class="form-label" for="ordered_reason">Reason <span class="req">*</span></label>
+      <input type="text" id="ordered_reason" name="reason" maxlength="300" required value="{{ typed.reason if doing == 'ordered' }}" placeholder="e.g. 6 were cancelled by the customer"></div>
+    <button class="btn btn-ghost" type="submit" data-confirm="Correct what was ordered?" data-confirm-text="The figures of what is not yet packed follow it." data-confirm-label="Correct it">Save the correction</button>
+    <p class="muted small mt-sm" style="margin-bottom:0">Goods the team no longer needs go back on <a href="{{ url_for('packing_requests.stock', team=req.team_id) }}">Packing Stock</a>.</p>
+  </form>
+</details>
+{% endif %}
+
+{% if progress.ordered and req.status not in ('Rejected', 'Cancelled') %}
+<div class="card mb">
+  <div class="card-title">Packed so far</div>
+  <span class="bar-track"><span class="bar-fill" style="width:{{ progress.percent }}%"></span></span>
+  <p class="muted small" style="margin:8px 0 0">{{ progress.packed|qty }} of {{ progress.ordered|qty }} ordered ({{ progress.percent }}%){% if progress.extra %}, and {{ progress.extra|qty }} packed on top of the orders{% endif %}.</p>
+  {% if runs %}
+  <div class="table-wrap mt"><table class="table" data-no-filter>
+    <thead><tr><th>Run</th><th>Main packer</th><th>Date</th><th class="num">Items</th><th>Status</th></tr></thead>
+    <tbody>{% for r in runs %}<tr><td>{% if can('packing') %}<a class="code" href="{{ url_for('packing.detail', run_id=r.id) }}">{{ r.run_code }}</a>{% else %}<span class="code">{{ r.run_code }}</span>{% endif %}</td><td>{{ r.packer_name }}</td><td>{{ r.pack_date|longdate }}</td><td class="num">{{ r.total_qty|qty }}</td><td>{{ r.status }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if changes %}
+<div class="card mb">
+  <div class="card-title">Corrected orders</div>
+  <div class="table-wrap"><table class="table" data-no-filter>
+    <thead><tr><th>When</th><th>Product</th><th class="num">Ordered before</th><th class="num">Ordered now</th><th>By</th></tr></thead>
+    <tbody>{% for c in changes %}<tr><td>{{ c.when }}</td><td class="wrap">{{ c.name }}<span class="cell-sub">{{ c.reason }}{% if c.new_requested != c.old_requested %} · asked for {{ c.new_requested|qty }} instead of {{ c.old_requested|qty }}{% endif %}</span></td><td class="num">{{ c.old_ordered|qty }}</td><td class="num">{{ c.new_ordered|qty }}</td><td>{{ c.changed_by_name }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endif %}
+
+{% if moves %}
+<div class="card mb">
+  <div class="card-title">What was released</div>
+  <div class="table-wrap"><table class="table" data-no-filter>
+    <thead><tr><th>When</th><th>Item</th><th class="num">Released</th><th>Batch no.</th><th>By</th></tr></thead>
+    <tbody>{% for m in moves %}<tr><td>{{ m.when }}</td><td class="wrap">{{ m.item_name }}{% if m.reason %}<span class="cell-sub">{{ m.reason }}</span>{% endif %}</td><td class="num">{{ m.change_qty|qty(m.unit) }}</td><td>{{ m.lot_no or '—' }}</td><td>{{ m.by }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endif %}
+
+{% if can_cancel %}
+<form method="post" action="{{ url_for('packing_requests.cancel', request_id=req.id) }}" data-confirm="Cancel this request?" data-confirm-text="Production is told it is no longer needed.">
+  <button class="btn btn-ghost btn-sm" type="submit">Cancel the request</button>
+</form>
+{% endif %}
+{% if doing %}
+<script>
+// What was typed is still in the forms; the address is the request's own.
+history.replaceState(null, "", {{ url_for('packing_requests.detail', request_id=req.id)|tojson }});
+</script>
+{% endif %}
+{% endblock %}

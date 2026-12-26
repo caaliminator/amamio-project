@@ -68,7 +68,7 @@
 <script>
 (function () {
   var products = [
-    {% for p in products %}{id:{{ p.id }}, name:{{ (p.name or '')|tojson }}, price:{{ (p.price or 0)|float }}},{% endfor %}
+    {% for p in products %}{id:{{ p.id }}, name:{{ p.label|tojson }}, price:{{ (p.price or 0)|float }}},{% endfor %}
   ];
   var body = document.getElementById("lineBody");
 
@@ -89,16 +89,24 @@
     return html;
   }
 
+  // A blank price is the product's own, as the server saves it.
+  function unitPrice(tr) {
+    var box = tr.querySelector('[name="unit_price"]');
+    return Number(box.value === "" ? box.placeholder : box.value) || 0;
+  }
+
   function recalc() {
     var total = 0;
     body.querySelectorAll("tr").forEach(function (tr) {
-      var price = Number(tr.querySelector('[name="unit_price"]').value) || 0;
+      var price = unitPrice(tr);
       var qty = Number(tr.querySelector('[name="qty"]').value) || 0;
-      var lt = price * qty;
+      var lt = window.IMS.centavos(price * qty);
       tr.querySelector(".line-total").textContent = fmt(lt);
       total += lt;
     });
     document.getElementById("grandTotal").textContent = fmt(total);
+    var off = document.getElementById("discount");
+    off.setCustomValidity(Number(off.value) > total + 0.005 ? "The discount is more than the order." : "");
   }
 
   function addLine() {
@@ -106,14 +114,15 @@
     tr.innerHTML =
       '<td><select name="product_id" required>' + options() + '</select></td>' +
       '<td class="text-right"><input name="unit_price" type="number" step="any" min="0" value="0" style="max-width:120px"></td>' +
-      '<td class="text-right"><input name="qty" type="number" step="any" min="0" value="1" style="max-width:90px"></td>' +
+      '<td class="text-right"><input name="qty" type="number" step="1" min="1" value="1" required style="max-width:90px"></td>' +
       '<td class="text-right line-total">₱0.00</td>' +
       '<td class="text-right"><button type="button" class="btn btn-ghost btn-sm remove">×</button></td>';
     body.appendChild(tr);
     var sel = tr.querySelector('[name="product_id"]');
     sel.addEventListener("change", function () {
       var opt = sel.options[sel.selectedIndex];
-      tr.querySelector('[name="unit_price"]').value = opt.getAttribute("data-price") || 0;
+      var box = tr.querySelector('[name="unit_price"]');
+      box.value = box.placeholder = opt.getAttribute("data-price") || 0;
       recalc();
     });
     tr.querySelector('[name="unit_price"]').addEventListener("input", recalc);
@@ -125,6 +134,7 @@
   }
 
   document.getElementById("addLine").addEventListener("click", addLine);
+  document.getElementById("discount").addEventListener("input", recalc);
   document.getElementById("orderForm").addEventListener("submit", function (e) {
     if (!body.querySelector("tr")) { e.preventDefault(); alert("Add at least one line."); }
   });

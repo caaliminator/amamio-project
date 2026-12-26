@@ -16,6 +16,12 @@ sales-platform/*
 data/platform_sales.json
 data/platform_imports.json
 
+# The key that signs the sessions, the "already running" lock and the marker
+# of an unfinished first start — this computer only.
+data/secret.key
+data/in-use.lock
+data/seeding
+
 # Staff photos and e-signatures (Users & Profiles) are personal data —
 # they stay on this computer, never in the (public) repository.
 data/uploads/
@@ -26,3 +32,7 @@ data/uploads/
 
 # Backups of the data folder taken when it was rebuilt — local only.
 /data_old*/
+
+# The copy of the data folder made before an upgrade changes it
+# (upgrades.py) — real records, local only.
+*-backup-before-upgrade-*/

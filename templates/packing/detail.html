@@ -11,6 +11,7 @@
       <div class="record-code">{{ run.run_code }}</div>
       <h1 class="record-title">{{ run.channel }} — {{ run.total_qty|qty }} item(s)</h1>
       <div class="muted small">Packed by {{ run.packer_name or '—' }} · {{ run.pack_date }}{% if run.order_ref %} · {{ run.order_ref }}{% endif %}</div>
+      {% if run.assistants %}<div class="muted small">Helped by {{ run.assistants|map(attribute='name')|join(', ') }}</div>{% endif %}
     </div>
   </div>
   <span class="badge {{ run.badge }}">{{ run.status }}</span>
@@ -21,15 +22,15 @@
 </div>
 
 {% if run.status == 'In Progress' %}
-<div class="next-action">
-  <div class="next-action-text"><b>Next: confirm it is packed</b><span>This takes the items out of finished-goods stock.</span></div>
+<div class="next-action" data-whats-next>
+  <div class="next-action-text"><b>Next: confirm it is packed</b><span>{{ page_next.text }}</span></div>
   <form method="post" action="{{ url_for('packing.packed', run_id=run.id) }}">
     <button class="btn btn-primary" type="submit">Mark as packed</button>
   </form>
 </div>
 {% elif run.status == 'Packed' %}
-<div class="next-action">
-  <div class="next-action-text"><b>Next: send it out</b><span>Disbursed to the customer, or delivered to the courier.</span></div>
+<div class="next-action" data-whats-next>
+  <div class="next-action-text"><b>Next: send it out</b><span>{{ page_next.text }}</span></div>
   <a class="btn btn-primary" href="{{ url_for('packing.dispatch', run_id=run.id) }}">Disburse or hand to courier</a>
 </div>
 {% endif %}
@@ -68,11 +69,38 @@
 {% endcall %}
 </div>
 
+{% if asked or run.sales_order_id or run.materials or run.team_name %}
+<div class="card mb">
+  <div class="card-title">Team, orders and packing materials</div>
+  <dl class="review-list">
+    {% if run.team_name %}<dt>Team</dt><dd>{{ run.team_name }}</dd>{% endif %}
+    {% if asked %}<dt>Packing request</dt><dd>{% if may_open_request %}<a href="{{ url_for('packing_requests.detail', request_id=asked.id) }}">{{ asked.request_no }}</a>{% else %}{{ asked.request_no }}{% endif %}</dd>{% endif %}
+    {% if run.sales_order_id %}<dt>Sales order</dt><dd>SO-{{ run.sales_order_id }}. Its products left the stock when it was confirmed; replacements for damaged pieces come from the team's stock.</dd>{% endif %}
+    {% for m in run.materials %}<dt>{{ m.name }}</dt><dd>{{ m.qty|qty(m.unit) }} used{% if m.lot_no %}, batch {{ m.lot_no }}{% endif %}</dd>{% endfor %}
+  </dl>
+</div>
+{% endif %}
+
+{% if run.status in ('In Progress', 'Packed') and teammates %}
+<form class="card mb" method="post" action="{{ url_for('packing.assistants', run_id=run.id) }}">
+  <div class="card-title">Who helped?</div>
+  <p class="muted small">Teammates only, until the run is sent out. The items packed count for {{ run.packer_name or 'the main packer' }}.</p>
+  <div class="tick-grid mb-sm">
+    {% for u in teammates %}
+    <label class="tick-tile"><input type="checkbox" name="assistant_id" value="{{ u.id }}" {{ 'checked' if u.id in helpers }}>
+      <span>{{ icon('check', 14) }}</span><b>{{ u.name }}</b></label>
+    {% endfor %}
+  </div>
+  {% if former %}<p class="muted small">{{ former|map(attribute='name')|join(', ') }} helped too and stay{{ 's' if former|length == 1 }} on the record: no longer in this team.</p>{% endif %}
+  <button class="btn btn-ghost btn-sm" type="submit">Save who helped</button>
+</form>
+{% endif %}
+
 <div class="flex gap-sm wrap">
   <a class="btn btn-ghost btn-sm" href="{{ url_for('packing.slip', run_id=run.id) }}">{{ icon('printer', 14) }} Packing slip</a>
   {% if can_cancel and run.status in ('In Progress', 'Packed') %}
   <form method="post" action="{{ url_for('packing.cancel', run_id=run.id) }}"
-        data-confirm="Cancel this run? Any stock it took out goes back.">
+        data-confirm="Cancel this run?" data-confirm-text="{{ 'The good pieces stay set aside for SO-%s, and packing materials go back to stock.'|format(run.sales_order_id) if run.sales_order_id else 'The good pieces and packing materials go back to stock.' }} Damaged pieces stay written off.">
     <button class="btn btn-ghost btn-sm" type="submit">Cancel run</button>
   </form>
   {% endif %}

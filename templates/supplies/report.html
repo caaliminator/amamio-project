@@ -20,18 +20,18 @@
 
 {% call doc('Month-End Report', subtitle=r.title ~ ' · ' ~ r.period_label|title,
             meta=[('Month', r.period_label|title),
-                  ('Physical count', ('by ' ~ r.counted_by ~ ' · ' ~ r.count.counted_at|longdate) if r.count else 'Not counted yet')]) %}
+                  ('Physical count', ('by ' ~ r.counted_by ~ ' · ' ~ r.count.counted_at|localday|longdate) if r.count else 'Not counted yet')]) %}
   <table class="doc-table is-compact" data-paginate>
     <thead>
       <tr>
         <th class="n">#</th><th>Particulars / Description</th><th>Unit</th>
         <th class="num">Opening</th><th class="num">IN</th><th class="num">OUT</th>
-        <th class="num">Closing (system)</th><th class="num">Physical Inventory</th><th class="num">Variance</th>
+        <th class="num">Closing (system)</th>{% if r.has_teams %}<th class="num">With packing teams</th>{% endif %}<th class="num">System at count</th><th class="num">Physical Inventory</th><th class="num">Variance</th>
       </tr>
     </thead>
     <tbody>
       {% for sub, lines in r.groups %}
-        {% if r.groups|length > 1 %}<tr class="group"><td colspan="9">{{ sub }}</td></tr>{% endif %}
+        {% if r.groups|length > 1 %}<tr class="group"><td colspan="{{ 11 if r.has_teams else 10 }}">{{ sub }}</td></tr>{% endif %}
         {% for l in lines %}
         <tr>
           <td class="n">{{ l.no }}</td>
@@ -41,19 +41,21 @@
           <td class="num">{{ l['in']|qty if l['in'] else '' }}</td>
           <td class="num">{{ l.out|qty if l.out else '' }}</td>
           <td class="num doc-item">{{ l.closing|qty }}</td>
+          {% if r.has_teams %}<td class="num">{{ l.with_teams|qty if l.with_teams else '' }}</td>{% endif %}
+          <td class="num">{{ l.system|qty if l.system is not none else '' }}</td>
           <td class="num">{{ l.physical|qty if l.physical is not none else '' }}</td>
           <td class="num" style="{{ 'color:#b42318;font-weight:700' if l.variance and l.variance < 0 else ('font-weight:700' if l.variance else '') }}">
             {% if l.variance is not none %}{{ '+' if l.variance > 0 }}{{ l.variance|qty }}{% endif %}</td>
         </tr>
         {% endfor %}
       {% else %}
-      <tr><td colspan="9" class="empty">No items in this category.</td></tr>
+      <tr><td colspan="11" class="empty">No items in this category.</td></tr>
       {% endfor %}
     </tbody>
   </table>
   <p class="doc-note">
-    Opening, IN, OUT and Closing come from every recorded movement in {{ r.period_label|title }}.
-    {% if r.count %}Physical inventory counted by {{ r.counted_by }} on {{ r.count.counted_at[:10] }}{% if r.count.adjusted %} — stock was adjusted to the count{% endif %}.{% if r.count.notes %} {{ r.count.notes }}{% endif %}
+    {% if r.has_teams %}"With packing teams" was released to them and is not part of Closing or of the physical count. {% endif %}Opening, IN, OUT and Closing come from every recorded movement in {{ r.period_label|title }}.
+    {% if r.count %}Variance = physical inventory less what the system had when it was counted. Physical inventory counted by {{ r.counted_by }} on {{ r.count.counted_at|localday }}{% if r.count.adjusted %} — stock was adjusted to the count{% endif %}.{% if r.count.notes %} {{ r.count.notes }}{% endif %}
     {% else %}No physical count has been saved for this month yet.{% endif %}
   </p>
   {{ doc_signoff(['Counted by', 'Checked by', 'Approved by']) }}

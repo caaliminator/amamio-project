@@ -10,6 +10,7 @@ from flask import (Blueprint, abort, flash, jsonify, redirect, render_template,
                    request, url_for)
 
 import db
+import next_step
 import profiles
 import purchasing_service as pur
 import services
@@ -32,7 +33,7 @@ STAGE_GROUPS = [
      ("Approved", "Revised"), "green"),
     ("ordered", "Ordered — waiting for delivery", "A PO was issued; the items are on their way.",
      ("Ordered",), "blue"),
-    ("received", "Received", "Everything on the request was delivered.", ("Received",), "done"),
+    ("received", "Received", "The purchase orders made from the request are closed.", ("Received",), "done"),
     ("rejected", "Rejected", "Not approved.", ("Rejected",), "red"),
 ]
 STATUS_TONE = {status: tone for _, _, _, statuses, tone in STAGE_GROUPS for status in statuses}
@@ -48,9 +49,11 @@ def _item_rows(r, total):
     its share of the total, for the cost bar), supplier and where it stands."""
     out = []
     for i, it in enumerate(r.get("items") or []):
-        cost = services._to_float(it.get("est_total"))
-        if not cost:
-            cost = services._to_float(it.get("est_unit_cost")) * services._to_float(it.get("requested_qty"))
+        cost = pur.approved_line_total(it)       # once the approvers set a quantity
+        if cost is None:
+            cost = services._to_float(it.get("est_total"))
+        if not cost and it.get("approved_qty") in (None, ""):
+            cost = services.centavos(services._to_float(it.get("est_unit_cost")) * services._to_float(it.get("requested_qty")))
         status = it.get("status") or ""
         out.append({
             "name": it.get("name") or "Item", "qty": it.get("approved_qty") or it.get("requested_qty"),
@@ -109,9 +112,11 @@ def _row(r, users):
         "summary": pur.summary_line(r),
         "requested_by": r.get("requested_by_name")
                         or (users.get(r.get("requestor_id")) or {}).get("name", "—"),
-        "date_requested": r.get("date_requested") or (r.get("created_at") or "")[:10],
+        "date_requested": r.get("date_requested") or services.local_day(r.get("created_at")),
         "needed_by": r.get("needed_by") or "",
-        "total": pur.total_estimated(r),
+        "total": pur.total_estimated(r) if pur.total_approved(r) is None else pur.total_approved(r),
+        "notes": pur.requester_notes(r), "approver_remarks": pur.approver_remarks(r),
+        "requested_total": pur.total_estimated(r), "approved_total": pur.total_approved(r),
         "status": r.get("status"),
         "badge": services.REQUEST_STATUS_BADGE.get(r.get("status"), "badge-muted"),
         "urgency": r.get("urgency") or "Normal",
@@ -239,49 +244,32 @@ def bom_calc():
 @requests_bp.route("/new/production", methods=["GET", "POST"])
 @role_required("production_head")
 def new_production():
+    form, lines = {}, []
     if request.method == "POST":
-        product_id = request.form.get("product_id")
-        qty = request.form.get("qty")
-        remarks = request.form.get("remarks") or ""
-        reason = (request.form.get("reason") or "").strip()
-        needed_by = request.form.get("needed_by") or ""
-        urgency = request.form.get("urgency") or "Normal"
-        material_ids = request.form.getlist("material_id")
-        requested = request.form.getlist("requested_qty")
-        notes = request.form.getlist("note")
-        try:
-            product_id = int(product_id)
-            qty = float(qty)
-        except (TypeError, ValueError):
-            flash("Choose a product and quantity.", "error")
-            return redirect(url_for("requests.new_production"))
-        if not reason:
-            flash("Say why this request is needed — the approver sees it.",
-                  "error")
-            return redirect(url_for("requests.new_production"))
+        form = request.form
+        amounts, notes = form.getlist("requested_qty"), form.getlist("note")
+        lines = [{"material_id": mid if mid.isdigit() else "",
+                  "requested_qty": amounts[i] if i < len(amounts) else "",
+                  "note": notes[i] if i < len(notes) else ""}
+                 for i, mid in enumerate(form.getlist("material_id"))]
+        product_id = form.get("product_id") or ""
+        clean, err = services.check_production_request(
+            product_id if product_id.isdigit() else None, form.get("qty"), lines,
+            needed_by=form.get("needed_by") or "", urgency=form.get("urgency") or "Normal")
+        reason = (form.get("reason") or "").strip()
+        if not err and not reason:
+            err = "Say why this request is needed — the approver sees it."
+        if not err:
+            req = services.create_production_request(
+                current_user()["id"], int(product_id), services._to_float(form["qty"]), clean, reason=reason,
+                remarks=form.get("remarks") or "", needed_by=form.get("needed_by") or "",
+                urgency=form.get("urgency") or "Normal")
+            flash("Purchase request %s submitted for approval." % req["pr_no"], "success")
+            return redirect(url_for("requests.detail", id=req["id"]))
+        flash(err, "error")             # the form comes back as it was typed
 
-        lines = []
-        for i, mid in enumerate(material_ids):
-            try:
-                rq = float(requested[i]) if i < len(requested) else 0
-            except ValueError:
-                rq = 0
-            if rq > 0:
-                lines.append({"material_id": int(mid), "requested_qty": rq,
-                              "note": notes[i] if i < len(notes) else ""})
-        if not lines:
-            flash("At least one material must have a request quantity above zero.",
-                  "error")
-            return redirect(url_for("requests.new_production"))
-
-        req = services.create_production_request(
-            current_user()["id"], product_id, qty, lines, reason=reason,
-            remarks=remarks, needed_by=needed_by, urgency=urgency)
-        flash("Purchase request %s submitted for approval." % req["pr_no"], "success")
-        return redirect(url_for("requests.detail", id=req["id"]))
-
-    return render_template("requests/new_production.html",
-                           products=db.read("products"),
+    return render_template("requests/new_production.html", form=form, lines=lines,
+                           products=services.active_products(),
                            reasons=services.REQUEST_REASONS,
                            urgencies=services.URGENCY_LEVELS,
                            today=services.today_iso())
@@ -327,14 +315,14 @@ def detail(id):
     orders = [p for p in db.read("purchase_orders")
               if p.get("purchase_request_id") == req["id"]]
     return render_template(
-        "requests/detail.html", req=req, row=_row(req, users),
+        "requests/detail.html", page_next=next_step.purchase_request(req, orders, current_user()), req=req, row=_row(req, users),
         items=_items_view(req), orders=orders, po_badge=pur.PO_BADGE,
         status_badge=services.REQUEST_STATUS_BADGE,
         urgency_badge=services.URGENCY_BADGE,
         can_order=can(current_user(), "po_prepare") and bool(pur.orderable_items(req)),
         can_decide=pur.can_approve(current_user(), req),
         waiting_on=pur.waiting_on(req),
-        decided_on=(req.get("decided_at") or "")[:10])
+        decided_on=services.local_day(req.get("decided_at")))
 
 
 @requests_bp.route("/<int:id>/print")
@@ -344,4 +332,4 @@ def print_form(id):
     users = services.users_by_id()
     return render_template("requests/print.html", req=req,
                            row=_row(req, users), items=_items_view(req),
-                           decided_on=(req.get("decided_at") or "")[:10])
+                           decided_on=services.local_day(req.get("decided_at")))

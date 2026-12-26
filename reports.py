@@ -4,6 +4,8 @@ from flask import Blueprint, render_template
 import ai
 import assets_service
 import db
+import expenses_service
+import packing_service
 import platform_service as ps
 import services
 from security import module_required
@@ -18,11 +20,20 @@ def _f(v):
         return 0.0
 
 
-def _product_unit_cost(product_id, mat_cost):
-    cost = 0.0
-    for line in db.query("bill_of_materials", product_id=product_id):
-        cost += _f(line.get("qty_per_unit")) * mat_cost.get(line.get("material_id"), 0)
-    return cost
+def _cost_of_goods(sold_by_product, products):
+    """Estimated material cost of what was sold: (cost, [products whose cost
+    is incomplete — an amount or a price is missing])."""
+    facts = services.RecipeFacts()
+    total, incomplete = 0.0, []
+    for p in products:
+        sold = sold_by_product.get(p["id"], 0)
+        if not sold:
+            continue
+        cost, missing = services.recipe_unit_cost(p["id"], facts)
+        total += sold * cost
+        if missing:
+            incomplete.append({"name": p.get("name"), "missing": missing})
+    return total, incomplete
 
 
 @reports_bp.route("/")
@@ -36,8 +47,6 @@ def index():
     suppliers = db.read("suppliers")
     prod_orders = db.read("production_orders")
 
-    mat_cost = {m["id"]: _f(m.get("unit_cost")) for m in materials}
-
     # Inventory report
     inv_materials = []
     for m in materials:
@@ -46,7 +55,7 @@ def index():
         inv_materials.append({
             "name": m.get("name"), "category": m.get("category"),
             "unit": m.get("unit"), "stock": stock, "reorder": reorder,
-            "value": stock * _f(m.get("unit_cost")),
+            "value": stock * (services.material_unit_cost(m) or 0.0),
             "low": reorder > 0 and stock <= reorder,
         })
     inv_products = []
@@ -57,32 +66,31 @@ def index():
             "price": _f(p.get("price")), "value": stock * _f(p.get("price")),
         })
 
-    # Units sold per product + revenue/COGS
-    sold_by_product = {}
-    for t in txns:
-        if t.get("item_type") == "product" and t.get("txn_type") == "sold":
-            pid = t.get("item_id")
-            sold_by_product[pid] = sold_by_product.get(pid, 0.0) + abs(_f(t.get("change_qty")))
-
-    revenue = sum(_f(o.get("total")) for o in orders
-                  if o.get("status") in ("Confirmed", "Delivered"))
+    # Revenue of the confirmed orders, and the cost of what is on those same
+    # orders (stock releases bring in no revenue here).
+    sold_by_product, revenue = {}, 0.0
+    for o in orders:
+        if o.get("status") in services.SOLD_ORDERS:
+            revenue += _f(o.get("total"))
+            for it in o.get("items") or []:
+                pid = it.get("product_id")
+                sold_by_product[pid] = sold_by_product.get(pid, 0.0) + _f(it.get("qty"))
     paid_total = sum(_f(p.get("amount")) for p in db.read("payments"))
-    outstanding = sum(_f(o.get("total")) for o in orders
-                      if o.get("status") in ("Confirmed", "Delivered")) - paid_total
-    est_cogs = sum(sold_by_product.get(p["id"], 0) *
-                   _product_unit_cost(p["id"], mat_cost) for p in products)
+    outstanding, spend_by_customer = services.customer_sales()
+    est_cogs, cogs_incomplete = _cost_of_goods(sold_by_product, products)
     profit = {
         "revenue": round(revenue, 2), "paid": round(paid_total, 2),
-        "outstanding": round(max(0.0, outstanding), 2),
+        "outstanding": outstanding,
         "est_cogs": round(est_cogs, 2),
         "gross_profit": round(revenue - est_cogs, 2),
+        "incomplete": cogs_incomplete,
     }
 
     # Production report
     prod_rows = sorted(prod_orders, key=lambda o: o.get("timestamp", ""),
                        reverse=True)[:30]
     prod_summary = {
-        "runs": len(prod_orders),
+        "runs": ai.production_batches(prod_orders),
         "output": round(sum(_f(o.get("output_qty")) for o in prod_orders), 2),
         "rejected": round(sum(_f(o.get("rejected_qty")) for o in prod_orders), 2),
         "damaged": round(sum(_f(o.get("damaged_qty")) for o in prod_orders), 2),
@@ -107,12 +115,9 @@ def index():
             movers.append({"name": name, "demand": v, "class": cls})
 
     # Supplier report
-    mat_supplier = {m["id"]: m.get("supplier_id") for m in materials}
     received = {}
-    for t in txns:
-        if t.get("item_type") == "material" and t.get("txn_type") == "received":
-            sup = mat_supplier.get(t.get("item_id"))
-            received[sup] = received.get(sup, 0) + 1
+    for b in db.read("receiving_batches"):
+        received[b.get("supplier_id")] = received.get(b.get("supplier_id"), 0) + 1
     supplier_rows = [{
         "name": s.get("name"), "materials": s.get("materials_supplied"),
         "lead": s.get("lead_time_days"), "received": received.get(s["id"], 0),
@@ -124,33 +129,32 @@ def index():
         c_orders = [o for o in orders if o.get("customer_id") == c["id"]]
         cust_rows.append({
             "name": c.get("name"), "orders": len(c_orders),
-            "spend": round(sum(_f(o.get("total")) for o in c_orders), 2),
+            "spend": spend_by_customer.get(c["id"], 0.0),
         })
     cust_rows.sort(key=lambda r: r["spend"], reverse=True)
 
     # --- Receiving report -------------------------------------------------
     boxes = db.read("receiving_boxes")
     batches = db.read("receiving_batches")
+    # Honey comes in containers: those of a delivery count like its boxes.
+    cans = [c for c in db.read("honey_containers") if c.get("receiving_batch_id")]
     receiving = {
         "batches": len(batches),
-        "boxes": len(boxes),
+        "boxes": len(boxes) + len(cans),
         "pending": len([b for b in boxes if services.box_status(b)
-                        in (services.BOX_AWAITING, services.BOX_HOLD)]),
-        "good": round(sum(_f(b.get("good_qty")) for b in boxes
-                          if services.box_status(b) == services.BOX_ACCEPTED), 2),
-        # Everything that did not join stock: can't be used + damaged.
-        "damaged": round(sum(_f(b.get("damaged_qty")) + _f(b.get("unusable_qty"))
-                             for b in boxes), 2),
+                        in (services.BOX_AWAITING, services.BOX_HOLD)])
+        + len([c for c in cans if c.get("status") not in services.QC_RESULTS]),
+        **services.received_figures(boxes, cans),
     }
-    received_pct = (receiving["damaged"] /
-                    (receiving["good"] + receiving["damaged"]) * 100
-                    if (receiving["good"] + receiving["damaged"]) else 0)
-    receiving["damage_rate"] = round(received_pct, 2)
+    boxes_of, cans_of = {}, {}
+    for b in boxes:
+        boxes_of.setdefault(b.get("batch_id"), []).append(b)
+    for c in cans:
+        cans_of.setdefault(c["receiving_batch_id"], []).append(c)
     receiving_rows = sorted(
         [{"ref_no": b.get("ref_no"), "supplier": b.get("supplier_name"),
-          "date": b.get("received_date"), "boxes": b.get("box_count") or 0,
-          "good": b.get("total_good") or 0,
-          "damaged": _f(b.get("total_damaged")) + _f(b.get("total_unusable")),
+          "date": b.get("received_date"), "boxes": (b.get("box_count") or 0) + len(cans_of.get(b["id"], [])),
+          **services.received_figures(boxes_of.get(b["id"], []), cans_of.get(b["id"], [])),
           "status": b.get("status"),
           "badge": services.RECEIVING_BADGE.get(b.get("status"), "badge-muted")}
          for b in batches],
@@ -171,7 +175,7 @@ def index():
 
     # --- Packing report ---------------------------------------------------
     packing = services.packing_summary()
-    packers = services.packer_leaderboard()
+    packers = packing_service.top_packers(limit=10)
 
     # --- Sales platform report -------------------------------------------
     platform_rows, platform_totals = ps.platform_summary()
@@ -180,9 +184,13 @@ def index():
 
     # --- Maintenance report -----------------------------------------------
     maint_logs = db.read("maintenance_logs")
+    done = [l for l in maint_logs if l.get("status") in expenses_service.MAINTENANCE_DONE]
     maintenance = {
         "logs": len(maint_logs),
-        "spend": round(sum(_f(l.get("cost")) for l in maint_logs), 2),
+        # As on the Expenses page: planned work isn't paid for yet, and parts
+        # bought on a PO are counted there.
+        "spend": expenses_service.maintenance_spend(maint_logs),
+        "on_po": sum(1 for l in done if l.get("parts_on_po") and _f(l.get("cost"))),
         "downtime": round(sum(_f(l.get("downtime_hours"))
                               for l in maint_logs), 1),
         "due": assets_service.maintenance_due(),

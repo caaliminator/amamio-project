@@ -45,9 +45,9 @@
       {% for l in lines %}
       <tr>
         <td class="n">{{ loop.index }}</td>
-        <td><div class="doc-item">{{ l.material_name }}</div><span class="sub-line">{{ l.boxes }} box{{ 'es' if l.boxes != 1 }}{{ (' · PO line ' ~ l.po_line_no) if l.po_line_no }}</span></td>
+        <td><div class="doc-item">{{ l.material_name }}</div><span class="sub-line">{% if l.containers %}{{ l.boxes }} container{{ 's' if l.boxes != 1 }}{{ (', ' ~ l.net_kg|qty('kg') ~ ' net') if l.net_kg }}{% else %}{{ l.boxes }} box{{ 'es' if l.boxes != 1 }}{% endif %}{{ (' · PO line ' ~ l.po_line_no) if l.po_line_no }}</span></td>
         <td>{{ l.unit }}</td>
-        <td class="num">{{ l.po_qty|qty if l.po_qty is not none else '' }}</td>
+        <td class="num">{{ l.po_qty|qty(l.po_unit if l.po_unit and l.po_unit != l.unit else '') if l.po_qty is not none else '' }}</td>
         <td class="num">{{ l.actual_qty|qty }}</td>
         <td class="num">{{ l.accepted_qty|qty if l.status != 'Pending inspection' else '' }}</td>
         <td>{{ l.lot_no }}</td>
@@ -74,7 +74,7 @@
      on; the rest stay empty until that step is done. #}
   {{ doc_signs([
        ('Received by', received_by, batch.received_by, batch.received_date),
-       ('Inventory updated by', inventory_by, batch.inventory_updated_by, batch.inventory_updated_at),
-       ('Verified by', batch.checked_by_name, none, batch.closed_at if batch.checked_by_name else ''),
-       ('QA / authorized approval', batch.approved_by_name, none, batch.closed_at if batch.approved_by_name else '')]) }}
+       ('Inventory updated by', inventory_by, batch.inventory_updated_by, batch.inventory_updated_at|localday),
+       ('Verified by', batch.checked_by_name, none, batch.closed_at|localday if batch.checked_by_name else ''),
+       ('QA / authorized approval', batch.approved_by_name, none, batch.closed_at|localday if batch.approved_by_name else '')]) }}
 {% endcall %}

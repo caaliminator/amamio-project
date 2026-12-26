@@ -25,9 +25,16 @@ def index():
             "address": (request.form.get("address") or "").strip(),
             "notes": (request.form.get("notes") or "").strip(),
         }
-        if cid:
-            db.update("customers", cid, payload)
-            flash("Customer updated.", "success")
+        key = " ".join(name.split()).lower()
+        same = next((c for c in db.read("customers") if str(c["id"]) != cid
+                     and " ".join((c.get("name") or "").split()).lower() == key), None)
+        if same:
+            flash("%s is already on the list (#%d)." % (same.get("name"), same["id"]), "error")
+        elif cid:
+            if db.update("customers", cid, payload):
+                flash("Customer updated.", "success")
+            else:
+                flash("Customer not found. Nothing was saved.", "error")
         else:
             payload["created_at"] = services.now_iso()
             db.insert("customers", payload)
@@ -37,10 +44,9 @@ def index():
     customers = db.read("customers")
     orders = db.read("sales_orders")
     order_counts = {}
-    spend = {}
+    _, spend = services.customer_sales()
     for o in orders:
         cid = o.get("customer_id")
         order_counts[cid] = order_counts.get(cid, 0) + 1
-        spend[cid] = spend.get(cid, 0.0) + float(o.get("total") or 0)
     return render_template("customers/index.html", customers=customers,
                            order_counts=order_counts, spend=spend)

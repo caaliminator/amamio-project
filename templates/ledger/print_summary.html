@@ -13,11 +13,12 @@
 
 {% call doc('Supplier Ledger Summary', subtitle='As of ' ~ (today|longdate),
             meta=[('Suppliers', rows|length), ('Purchases (credit)', totals.purchases|peso),
-                  ('Paid (debit)', totals.payments|peso), ('Balance owed', totals.balance|peso)]) %}
+                  ('Paid (debit)', totals.payments|peso), ('Cancelled POs (debit)', totals.cancelled|peso),
+                  ('Balance owed', totals.balance|peso)]) %}
   <table class="doc-table">
     <thead>
       <tr><th class="n">#</th><th>Supplier</th><th>Category</th><th class="num">Purchases (credit)</th>
-        <th class="num">Paid (debit)</th><th class="num">Balance</th><th>Last activity</th></tr>
+        <th class="num">Paid (debit)</th><th class="num">Cancelled (debit)</th><th class="num">Balance</th><th>Last activity</th></tr>
     </thead>
     <tbody>
       {% for r in rows %}
@@ -27,15 +28,16 @@
         <td>{{ r.category }}</td>
         <td class="num">{{ r.purchases|peso }}</td>
         <td class="num">{{ r.payments|peso }}</td>
+        <td class="num">{{ r.cancelled|peso if r.cancelled else '—' }}</td>
         <td class="num"><b>{{ r.balance|peso }}</b></td>
         <td class="nowrap">{{ r.last|longdate if r.last else '—' }}</td>
       </tr>
       {% else %}
-      <tr><td colspan="7" class="muted">No purchases posted yet.</td></tr>
+      <tr><td colspan="8" class="muted">No purchases posted yet.</td></tr>
       {% endfor %}
     </tbody>
     <tfoot>
-      <tr><td colspan="3">Totals</td><td class="num">{{ totals.purchases|peso }}</td><td class="num">{{ totals.payments|peso }}</td><td class="num"><b>{{ totals.balance|peso }}</b></td><td></td></tr>
+      <tr><td colspan="3">Totals</td><td class="num">{{ totals.purchases|peso }}</td><td class="num">{{ totals.payments|peso }}</td><td class="num">{{ totals.cancelled|peso }}</td><td class="num"><b>{{ totals.balance|peso }}</b></td><td></td></tr>
     </tfoot>
   </table>
   {{ doc_signoff(['Prepared by', 'Checked by', 'Approved by']) }}

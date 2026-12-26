@@ -21,6 +21,7 @@ import datetime
 import os
 import re
 import zipfile
+import zlib
 from xml.etree import ElementTree as ET
 
 MAIN_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -31,6 +32,7 @@ PKG_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _BUILTIN_DATE_FMTS = set(range(14, 23)) | {27, 30, 36, 45, 46, 47, 50, 57}
 _EXCEL_EPOCH = datetime.datetime(1899, 12, 30)
 
+MAX_COLS = 16384     # Excel's own limit
 MAX_ROWS = 50000     # safety ceiling for a single import
 
 
@@ -47,6 +49,14 @@ def _col_index(ref):
     for ch in m.group(1).upper():
         n = n * 26 + (ord(ch) - 64)
     return n - 1
+
+
+def _xml(raw):
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise XlsxError("The workbook is damaged and can't be read (%s). Open it in Excel, save it again "
+                        "and upload that file." % exc)
 
 
 def _text_of(node):
@@ -112,12 +122,14 @@ class _Workbook:
             return self.zf.read(name)
         except KeyError:
             return None
+        except (zipfile.BadZipFile, zlib.error, RuntimeError, OSError, NotImplementedError) as exc:
+            raise XlsxError("The workbook is damaged or has a password (%s)." % exc)
 
     def _read_shared_strings(self):
         raw = self._read("xl/sharedStrings.xml")
         if not raw:
             return []
-        root = ET.fromstring(raw)
+        root = _xml(raw)
         return [_text_of(si) for si in root.findall(MAIN_NS + "si")]
 
     def _read_date_styles(self):
@@ -125,7 +137,7 @@ class _Workbook:
         raw = self._read("xl/styles.xml")
         if not raw:
             return set()
-        root = ET.fromstring(raw)
+        root = _xml(raw)
         custom = {}
         numfmts = root.find(MAIN_NS + "numFmts")
         if numfmts is not None:
@@ -159,7 +171,7 @@ class _Workbook:
         rels_raw = self._read("xl/_rels/workbook.xml.rels")
         targets = {}
         if rels_raw:
-            for rel in ET.fromstring(rels_raw):
+            for rel in _xml(rels_raw):
                 target = rel.get("Target") or ""
                 target = target.lstrip("/")
                 if not target.startswith("xl/"):
@@ -167,7 +179,7 @@ class _Workbook:
                 targets[rel.get("Id")] = target
         sheets = []
         if wb_raw:
-            root = ET.fromstring(wb_raw)
+            root = _xml(wb_raw)
             holder = root.find(MAIN_NS + "sheets")
             for sheet in (holder if holder is not None else []):
                 part = targets.get(sheet.get(REL_NS + "id"))
@@ -185,7 +197,7 @@ class _Workbook:
         raw = self._read(part)
         if raw is None:
             return
-        root = ET.fromstring(raw)
+        root = _xml(raw)
         data = root.find(MAIN_NS + "sheetData")
         if data is None:
             return
@@ -194,7 +206,8 @@ class _Workbook:
                 return
             cells = {}
             for cell in row.findall(MAIN_NS + "c"):
-                cells[_col_index(cell.get("r"))] = self._cell_value(cell)
+                if _col_index(cell.get("r")) < MAX_COLS:
+                    cells[_col_index(cell.get("r"))] = self._cell_value(cell)
             if not cells:
                 yield []
                 continue
@@ -245,14 +258,17 @@ def _csv_rows(path, max_rows=MAX_ROWS):
                 except csv.Error:
                     dialect = csv.excel
                 rows = []
-                for row in csv.reader(handle, dialect):
+                # Only the separator is guessed: a sample without a "" in it
+                # makes the sniffer read every later "" of the file wrongly.
+                for row in csv.reader(handle, delimiter=dialect.delimiter, quotechar='"', doublequote=True,
+                                      skipinitialspace=dialect.skipinitialspace):
                     rows.append([cell.strip() for cell in row])
                     if len(rows) >= max_rows:
                         break
                 return rows
         except UnicodeDecodeError:
             continue
-        except OSError as exc:
+        except (OSError, csv.Error) as exc:
             raise XlsxError("The file could not be read: %s" % exc)
     raise XlsxError("The CSV file is not in a readable text encoding.")
 
@@ -430,6 +446,19 @@ def write_xlsx(sheets):
     return buf.getvalue()
 
 
+def _csv_cell(value):
+    """A cell for a CSV file.  Text that starts like a formula gets a quote in
+    front: Excel would run it, whoever typed it."""
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.lstrip()[:1] in ("=", "+", "-", "@"):
+        try:
+            float(value)
+        except ValueError:
+            return "'" + value
+    return value
+
+
 def write_csv(sheets):
     """Every sheet one after another (a blank line between), as CSV text."""
     import io
@@ -440,7 +469,7 @@ def write_csv(sheets):
             writer.writerow([])
         if len(sheets) > 1:
             writer.writerow([name])
-        writer.writerows([["" if v is None else v for v in row] for row in rows])
+        writer.writerows([[_csv_cell(v) for v in row] for row in rows])
     return out.getvalue()
 
 

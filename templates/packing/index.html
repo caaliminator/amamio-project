@@ -9,9 +9,16 @@
   </div>
   <div class="page-head-actions">
     <a class="btn btn-ghost btn-sm" href="{{ url_for('packing.history') }}">All runs</a>
+    <a class="btn btn-ghost btn-sm" href="{{ url_for('packing_requests.stock') }}">Packing stock</a>
+    <a class="btn btn-ghost btn-sm" href="{{ url_for('packing_requests.new') }}">Ask for stock</a>
     <a class="btn btn-primary" href="{{ url_for('packing.new') }}">{{ icon('plus', 16) }} Record packing</a>
   </div>
 </div>
+
+{% if not teams %}
+<div class="next-action"><div class="next-action-text"><b>No packing team yet</b><span>{{ no_team }}</span></div>
+  {% if can('packing_teams') %}<a class="btn btn-primary" href="{{ url_for('packing_teams.index') }}">Packing Teams</a>{% endif %}</div>
+{% endif %}
 
 <div class="toolbar">
   <div class="seg">
@@ -22,21 +29,44 @@
 </div>
 
 <div class="figures mb">
-  <div class="figure is-good"><div class="figure-label">Packed</div><div class="figure-value">{{ summary.packed_qty|qty }}<small>items</small></div></div>
-  <div class="figure"><div class="figure-label">Disbursed</div><div class="figure-value">{{ summary.disbursed_qty|qty }}<small>items</small></div></div>
-  <div class="figure"><div class="figure-label">Delivered to courier</div><div class="figure-value">{{ summary.courier_qty|qty }}<small>items</small></div></div>
+  {# What is left to pack is of any date, like the list below. #}
+  <div class="figure"><div class="figure-label">Not yet packed</div><div class="figure-value">{{ to_pack|sum(attribute='progress.not_packed')|qty }}<small>items, any date</small></div></div>
+  <div class="figure is-good"><div class="figure-label">Packed</div><div class="figure-value">{{ summary.packed_qty|qty }}<small>items, by day packed</small></div></div>
+  <div class="figure"><div class="figure-label">Disbursed</div><div class="figure-value">{{ summary.disbursed_qty|qty }}<small>items, by day sent out</small></div></div>
+  <div class="figure"><div class="figure-label">Delivered to courier</div><div class="figure-value">{{ summary.courier_qty|qty }}<small>items, by day sent out</small></div></div>
   <div class="figure {{ 'is-bad' if summary.damaged }}"><div class="figure-label">Damaged while packing</div><div class="figure-value">{{ summary.damaged|qty }}</div></div>
 </div>
 
-{% set channels = (waiting + in_progress + recent)|map(attribute='channel')|reject('none')|unique|sort %}
+{% set run_channels = (waiting + in_progress + recent)|map(attribute='channel')|reject('none')|unique|sort %}
 {% set tabs = [{'key': 'waiting', 'label': 'Waiting to go out', 'icon': 'packing', 'tone': 'amber', 'count': waiting|length}] %}
 {% if in_progress %}{% set _ = tabs.append({'key': 'progress', 'label': 'Not yet marked packed', 'icon': 'tools', 'tone': 'blue', 'count': in_progress|length}) %}{% endif %}
 {% if recent %}{% set _ = tabs.append({'key': 'sent', 'label': 'Recently sent out', 'icon': 'truck', 'tone': 'green', 'count': recent|length}) %}{% endif %}
 {% set run_cols = 'minmax(190px, 2.2fr) minmax(120px, 1.2fr) 70px minmax(130px, 1.4fr) minmax(110px, 1fr) minmax(140px, auto)' %}
 
+{% if to_pack %}
+<div class="card mb">
+  <div class="card-title">Orders still to pack</div>
+  <div class="table-wrap"><table class="table" data-no-filter>
+    <thead><tr><th>Request</th><th>Platform</th><th>Needed by</th><th>Packed</th><th class="num">Not yet packed</th><th class="actions"></th></tr></thead>
+    <tbody>
+      {% for r in to_pack %}
+      <tr>
+        <td class="wrap"><a class="code" href="{{ url_for('packing_requests.detail', request_id=r.id) }}">{{ r.request_no }}</a>{% if r.order_refs %}<span class="cell-sub">{{ r.order_refs }}</span>{% endif %}</td>
+        <td>{{ r.channel }}</td>
+        <td>{{ r.needed_by|longdate }}{% if r.progress.overdue %}<span class="cell-sub num-bad">Overdue</span>{% elif r.needed_by == today %}<span class="cell-sub">Today</span>{% endif %}</td>
+        <td style="min-width:130px"><span class="bar-track"><span class="bar-fill" style="width:{{ r.progress.percent }}%"></span></span><span class="cell-sub">{{ r.progress.packed|qty }} of {{ r.progress.ordered|qty }}</span></td>
+        <td class="num">{{ r.progress.not_packed|qty }}</td>
+        <td class="actions"><a class="btn btn-ghost btn-sm" href="{{ url_for('packing.new', request=r.id) }}">Record packing {{ icon('arrow-right', 14) }}</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+{% endif %}
+
 <div data-ct="packing">
-{{ ct_topbar(tabs=tabs, search="Search run, channel, packer, order, courier…", dates=[('data-date', 'Date')],
-             filters=[('data-channel', 'Channel', channels)]) }}
+{{ ct_topbar(tabs=tabs, search="Search run, platform, packer, order, courier…", dates=[('data-date', 'Date')],
+             filters=[('data-channel', 'Platform', run_channels)]) }}
 
 {% call ct_box('waiting', 'Waiting to go out', 'Packed runs still to be disbursed or handed to the courier.',
                'amber', 'packing', waiting|length, ['Run', 'Packed', 'Items', 'Order', 'Status', ''], run_cols,
@@ -99,13 +129,14 @@
 {{ ct_nothing() }}
 </div>
 
-<div class="section-label">By channel</div>
+<div class="section-label">By platform</div>
 <div class="card">
+  <p class="muted small mb-sm">Packed and damaged: by the day it was packed. Disbursed and to courier: by the day it was sent out.</p>
   <div class="table-wrap">
     <table class="table" data-no-paginate>
-      <thead><tr><th>Channel</th><th class="num">Packed</th><th class="num">Disbursed</th><th class="num">To courier</th><th class="num">Waiting</th><th class="num">Damaged</th></tr></thead>
+      <thead><tr><th>Platform</th><th class="num">Packed</th><th class="num">Disbursed</th><th class="num">To courier</th><th class="num">Waiting (any date)</th><th class="num">Damaged</th></tr></thead>
       <tbody>
-        {% for c in summary.per_channel %}
+        {% for c in summary.per_channel if c.channel in channels or c.packed_qty or c.waiting_qty or c.disbursed_qty or c.courier_qty %}
         <tr>
           <td>{{ c.channel }}</td>
           <td class="num">{{ c.packed_qty|qty }}</td>

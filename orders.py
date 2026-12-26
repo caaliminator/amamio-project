@@ -4,6 +4,8 @@ from flask import (Blueprint, abort, flash, redirect, render_template, request,
                    url_for)
 
 import db
+import next_step
+import packing_service
 import services
 from security import current_user, module_required
 
@@ -19,7 +21,7 @@ def index():
     for o in orders:
         rows.append({
             "id": o["id"], "customer_name": o.get("customer_name"),
-            "order_date": (o.get("order_date") or "")[:10],
+            "order_date": services.local_day(o.get("order_date")),
             "item_count": len(o.get("items", [])),
             "total": float(o.get("total") or 0),
             "status": o.get("status"),
@@ -48,14 +50,10 @@ def new():
             return redirect(url_for("orders.new"))
         lines = []
         for i, pid in enumerate(product_ids):
-            try:
-                qty = float(qtys[i]) if i < len(qtys) else 0
-            except ValueError:
-                qty = 0
-            if qty > 0:
-                price = prices[i] if i < len(prices) else None
-                lines.append({"product_id": int(pid), "qty": qty,
-                              "unit_price": price})
+            qty = (qtys[i] if i < len(qtys) else "").strip()
+            if pid or qty not in ("", "0"):         # an empty row is left out
+                lines.append({"product_id": pid, "qty": qty,
+                              "unit_price": prices[i] if i < len(prices) else None})
         order, err = services.create_sales_order(customer_id, lines, discount,
                                                  remarks, current_user()["id"])
         if err:
@@ -65,7 +63,7 @@ def new():
         return redirect(url_for("orders.detail", id=order["id"]))
 
     return render_template("orders/new.html", customers=db.read("customers"),
-                           products=db.read("products"))
+                           products=services.sellable_products())
 
 
 @orders_bp.route("/<int:id>")
@@ -78,10 +76,14 @@ def detail(id):
     deliveries = db.query("deliveries", sales_order_id=id)
     returns = db.query("returns", sales_order_id=id)
     paid = services.order_paid_amount(id)
+    balance = services.order_balance(order, paid)
+    customer = db.get("customers", order.get("customer_id")) or {}
     return render_template(
         "orders/detail.html", order=order, payments=payments,
-        deliveries=deliveries, returns=returns, paid=paid,
-        balance=max(0.0, float(order.get("total") or 0) - paid),
+        page_next=next_step.sales_order(order, deliveries, balance, current_user()),
+        deliveries=deliveries, returns=returns, paid=paid, balance=balance,
+        return_sources=packing_service.return_sources(order), source_names=dict(packing_service.RETURN_SOURCES),
+        address=customer.get("address") or "", today=services.today_iso(),
         status_badge=services.ORDER_BADGE, payment_badge=services.PAYMENT_BADGE,
         delivery_badge=services.DELIVERY_BADGE)
 
@@ -131,6 +133,10 @@ def return_line(id):
         flash("Choose a product to return.", "error")
         return redirect(url_for("orders.detail", id=id))
     ret, err = services.process_return(id, product_id, qty, reason,
-                                       user_id=current_user()["id"])
+                                       user_id=current_user()["id"], source=request.form.get("source") or "")
+    if not err and ret["restocked_qty"] < ret["qty"]:
+        flash("Return recorded: %s back in stock. The other %s were damaged while packing." % (
+            services.fmt_qty(ret["restocked_qty"]), services.fmt_qty(ret["qty"] - ret["restocked_qty"])), "success")
+        return redirect(url_for("orders.detail", id=id))
     flash(err or "Return recorded; stock restored.", "error" if err else "success")
     return redirect(url_for("orders.detail", id=id))

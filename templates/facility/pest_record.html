@@ -15,10 +15,10 @@
 </div>
 
 {% if rec.activity_count %}
-<div class="next-action">
+<div class="next-action" data-whats-next>
   <div class="next-action-text">
     <b>Pest activity in {{ rec.found|map(attribute='area')|join(', ') }}</b>
-    <span>Follow up the corrective action{{ 's' if rec.activity_count > 1 }} and check the area again before next month.</span>
+    <span>The Assets Maintenance Head or the Production Team Head follows up the corrective action{{ 's' if rec.activity_count > 1 }} and checks the area again before the next monthly inspection.</span>
   </div>
 </div>
 {% endif %}

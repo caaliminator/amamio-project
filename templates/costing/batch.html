@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% from "costing/_bits.html" import cost_flags, price_cards with context %}
+{% block title %}Cost of {{ c.batch_no }}{% endblock %}
+{% block content %}
+<a class="back-link" href="{{ url_for('costing.index') }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Batch Cost &amp; Income</span></a>
+
+<div class="record-head">
+  <div>
+    <div class="record-code">{% if can('production') %}<a href="{{ url_for('production.batch', batch_id=c.id) }}">{{ c.batch_no }}</a>{% else %}{{ c.batch_no }}{% endif %}</div>
+    <h1 class="record-title">{{ c.title }}</h1>
+    <div class="muted small">Produced {{ c.production_date|longdate }}</div>
+  </div>
+  <span class="badge {{ 'badge-ok' if c.approved else 'badge-danger' }}">{{ c.disposition }}</span>
+</div>
+
+<div class="card mb cost-sentence">
+  <p><b>{{ c.batch_no }}:</b> {{ c.sentence }}</p>
+  {% if c.estimated or c.missing_cost or c.missing_income %}<div class="mt-sm">{{ cost_flags(c) }}</div>{% endif %}
+  {% if c.estimated %}<p class="muted small mt-sm">This batch was finished before costs were kept. The amounts use today's prices and can change.</p>{% endif %}
+  {% if c.missing_cost %}<p class="small mt-sm">Not counted, so the real cost is higher: {{ c.missing_cost|join('; ') }}.</p>{% endif %}
+  {% if c.missing_income %}<p class="small mt-sm">Not counted in the income: {{ c.missing_income|join('; ') }}.</p>{% endif %}
+  {% if not c.approved %}<p class="small mt-sm">Disapproved: the cost stays, and there is nothing to sell.</p>{% endif %}
+</div>
+
+<div class="figures mb">
+  <div class="figure"><div class="figure-label">Total cost</div><div class="figure-value">{{ c.total_cost|peso }}</div></div>
+  {% if c.cost_per_piece is not none %}<div class="figure"><div class="figure-label">Cost per piece</div><div class="figure-value">{{ c.cost_per_piece|peso }}</div></div>{% endif %}
+  <div class="figure"><div class="figure-label">Possible income</div><div class="figure-value">{{ c.income|peso if c.income is not none else 'No price yet' }}</div></div>
+  <div class="figure {{ '' if c.profit is none else 'is-good' if c.profit >= 0 else 'is-bad' }}"><div class="figure-label">Possible profit</div><div class="figure-value">{{ c.profit|peso if c.profit is not none else 'No price yet' }}</div></div>
+  <div class="figure"><div class="figure-label">Margin</div><div class="figure-value">{{ c.margin ~ '%' if c.margin is not none else '—' }}</div></div>
+</div>
+
+{{ price_cards(suggestions) }}
+
+<div class="card mb">
+  <div class="card-title">Per size</div>
+  <div class="table-wrap"><table class="table" data-no-filter>
+    <thead><tr><th>Size</th><th class="num">Planned</th><th class="num">Made</th><th class="num">Possible</th><th class="num">Cost</th><th class="num">Cost per piece</th><th class="num">Selling price</th><th class="num">Possible income</th></tr></thead>
+    <tbody>
+      {% for o in c.outputs %}
+      <tr><td>{{ o.product_name }}</td><td class="num">{{ o.planned_qty|qty }}</td><td class="num">{{ o.actual_qty|qty }}</td>
+        <td class="num">{{ o.possible_qty|qty if o.possible_qty is not none else '—' }}</td>
+        <td class="num">{{ o.cost|peso if o.cost is not none else '—' }}</td>
+        <td class="num">{{ o.unit_cost|peso if o.unit_cost is not none else '—' }}</td>
+        <td class="num">{{ o.price|peso if o.price is not none else 'No price yet' }}</td>
+        <td class="num">{{ (o.actual_qty * o.price)|peso if c.approved and o.price is not none else (0|peso if not c.approved else '—') }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="muted small mt-sm">Possible = what the main ingredient used could fill of that size alone.{% if c.outputs|length > 1 %} Ingredients, labor, freight and other costs are shared by volume; packaging goes to the size that uses it.{% endif %}</p>
+</div>
+
+<div class="cost-two mb">
+  <div class="card">
+    <div class="card-title">Where the cost goes</div>
+    {{ parts_chart }}
+    <div class="table-wrap mt"><table class="table" data-no-filter>
+      <thead><tr><th>Cost</th><th class="num">Amount</th><th class="num">Share</th></tr></thead>
+      <tbody>{% for p in parts %}<tr><td>{{ p.label }}</td><td class="num">{{ 'Not entered' if p.key == 'labor' and rec.labor_cost is not defined or p.key == 'labor' and rec.labor_cost is none else p.amount|peso }}</td><td class="num">{{ p.pct }}%</td></tr>{% endfor %}</tbody>
+      <tfoot><tr><td>Total</td><td class="num">{{ c.total_cost|peso }}</td><td></td></tr></tfoot>
+    </table></div>
+  </div>
+  <div class="card">
+    <div class="card-title">If all of it sells through one channel</div>
+    <div class="table-wrap"><table class="table" data-no-filter>
+      <thead><tr><th>Channel</th><th class="num">Fee</th><th class="num">Income</th><th class="num">Profit</th></tr></thead>
+      <tbody>{% for ch in channels %}
+        <tr><td>{{ ch.channel }}</td><td class="num">{{ '%.10g%%'|format(ch.fee) if ch.fee is not none else 'Not entered' }}</td>
+          <td class="num">{{ ch.income|peso if ch.income is not none else '—' }}</td><td class="num {{ 'num-bad' if ch.profit is not none and ch.profit < 0 }}">{{ ch.profit|peso if ch.profit is not none else '—' }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    <p class="muted small mt-sm">Fees are the percentages {% if can('costing_settings') %}in <a href="{{ url_for('costing.settings') }}">Costing Settings</a>{% else %}an admin entered{% endif %}. A channel without one is left blank.</p>
+  </div>
+</div>
+
+<div class="card mb">
+  <div class="card-title">What it used</div>
+  <div class="table-wrap"><table class="table" data-no-filter>
+    <thead><tr><th>Item</th><th class="num">Used</th><th class="num">Unit cost</th><th class="num">Amount</th></tr></thead>
+    <tbody>{% for l in c.lines %}
+      <tr><td>{{ l.name }}</td><td class="num">{{ l.qty|qty(l.unit) }}</td>
+        <td class="num">{{ l.unit_cost|unitprice if l.unit_cost is not none else 'No price yet' }}</td>
+        <td class="num">{{ l.amount|peso if l.amount is not none else '—' }}</td></tr>
+    {% else %}<tr><td colspan="4" class="empty">Nothing was dispensed.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="muted small mt-sm">{{ "Today's prices." if c.estimated else 'Prices of the day the batch was finished. A later price does not change them; one that was missing then is filled in with the first price entered.' }}
+    {% if rec.labor_workers and rec.labor_time %}Labor: {{ rec.labor_workers|qty }} people × {{ rec.labor_time|qty }} {{ rec.labor_basis }}(s){% if rec.labor_rate %} at {{ rec.labor_rate|peso }} {{ basis_words.get(rec.labor_basis, '') }}{% endif %}.{% endif %}
+    {% if rec.other_cost_note %}Other cost: {{ rec.other_cost_note }}.{% endif %}</p>
+</div>
+
+<div class="card mb">
+  <div class="card-title">Correct labor, freight or other cost</div>
+  <p class="muted small mb-sm">Type only the amount to change. What a batch used and its prices can't be changed here.</p>
+  <form method="post" action="{{ url_for('costing.correct', batch_id=c.id) }}" data-confirm="Correct the costs of {{ c.batch_no }}?" data-confirm-text="The old amounts stay on record with your name.">
+    <div class="form-grid cols-3">
+      {% for field, label in correctable %}
+      <div class="form-row"><label class="form-label" for="{{ field }}">{{ label }} (₱)</label>
+        <input type="number" id="{{ field }}" name="{{ field }}" min="0" step="0.01" inputmode="decimal"
+               placeholder="{{ 'Now %s'|format(rec[field]|peso) if rec[field] is defined and rec[field] is not none else 'Not entered' }}"></div>
+      {% endfor %}
+    </div>
+    <div class="form-row"><label class="form-label" for="note">Why</label><input type="text" id="note" name="note" maxlength="300" placeholder="Optional"></div>
+    <button class="btn btn-primary btn-sm" type="submit">Save correction</button>
+  </form>
+  {% if changes %}
+  <div class="table-wrap mt"><table class="table" data-no-filter>
+    <thead><tr><th>When</th><th>Who</th><th>Cost</th><th class="num">Was</th><th class="num">Now</th><th class="wrap">Why</th></tr></thead>
+    <tbody>{% for ch in changes %}<tr><td>{{ ch.at }}</td><td>{{ ch.changed_by_name }}</td><td>{{ ch.label }}</td>
+      <td class="num">{{ ch.old_value|peso if ch.old_value is not none else 'Not entered' }}</td><td class="num">{{ ch.new_value|peso }}</td><td class="wrap">{{ ch.note or '—' }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+</div>
+{% endblock %}

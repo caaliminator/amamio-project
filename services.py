@@ -8,10 +8,13 @@ Stock is stored as ``stock_qty`` on the raw_materials / products record and is
 moved ONLY through :func:`adjust_stock` (which also writes the ledger).
 """
 from datetime import date, datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
+import math
 import re
 
 import db
 import security
+import settings_service
 
 # --- Status badge maps (shared with templates) -----------------------------
 REQUEST_STATUS_BADGE = {
@@ -42,6 +45,7 @@ PAYMENT_BADGE = {
     "Partial": "badge-warn",
     "Paid": "badge-ok",
 }
+DELIVERY_STATUSES = ["Scheduled", "In Transit", "Delivered", "Cancelled"]
 DELIVERY_BADGE = {
     "Scheduled": "badge-warn",
     "In Transit": "badge-warn",
@@ -144,15 +148,75 @@ def purchase_unit(material):
 
 
 HONEY_KG_UNITS = ("kg", "kgs", "kilo", "kilos", "kilogram", "kilograms")
+# PO units that mean "one container of honey", whatever is in it.
+HONEY_CONTAINER_UNITS = ("container", "containers", "drum", "drums", "pail", "pails",
+                         "jerry can", "jerry cans")
+_GRAM_UNITS = ("g", "gram", "grams")
+_LITERS_IN = {"l": 1.0, "liter": 1.0, "liters": 1.0, "litre": 1.0, "litres": 1.0,
+              "ml": 0.001, "gal": 3.785, "gallon": 3.785, "gallons": 3.785}
+
+
+def _honey_unit(unit):
+    return (unit or "").strip().lower().rstrip(".")
+
+
+def honey_by_container(unit):
+    """True when a honey PO line is counted in containers, not weighed or
+    measured (kg, g, L, mL, gal)."""
+    unit = _honey_unit(unit)
+    return unit not in HONEY_KG_UNITS + _GRAM_UNITS and unit not in _LITERS_IN
 
 
 def honey_po_qty(container, unit):
-    """What one honey container counts for on its PO line: one container.
-    (POs made before honey was ordered by the container, in kilos, count its
-    net kilos.)"""
-    if (unit or "").strip().lower().rstrip(".") in HONEY_KG_UNITS:
-        return _to_float(container.get("net_weight_kg"))
-    return 1.0
+    """What one honey container counts for on its PO line: one container, or
+    its net weight in the line's unit when honey was ordered by weight or
+    volume (40 L is not 40 containers)."""
+    if honey_by_container(unit):
+        return 1.0
+    kilos, unit = _to_float(container.get("net_weight_kg")), _honey_unit(unit)
+    if unit in HONEY_KG_UNITS:
+        return kilos
+    if unit in _GRAM_UNITS:
+        return kilos * 1000
+    return round(kilos / settings_service.honey_kg_per_liter() / _LITERS_IN[unit], 3)
+
+
+def _goods_measure(unit):
+    unit = (unit or "").strip().lower().rstrip(".")
+    unit = {"kilo": "kg", "kilos": "kg", "kgs": "kg", "kilogram": "kg", "kilograms": "kg",
+            "gram": "g", "grams": "g"}.get(unit, unit)
+    return ("volume", _LITERS_IN[unit]) if unit in _LITERS_IN else _MEASURES.get(unit)
+
+
+def po_unit_kind(po_unit, stock_unit):
+    """How goods counted in ``stock_unit`` fill a PO line in ``po_unit``:
+    "same", "measure" (g of something stocked in kg), "pack" (boxes of
+    something counted in pieces) or "other" (pieces of something weighed:
+    the two can't be compared)."""
+    import prices_service as prices
+    if prices.same_unit(po_unit, stock_unit):
+        return "same"
+    ordered, stocked = _goods_measure(po_unit), _goods_measure(stock_unit)
+    if ordered:
+        return "measure" if stocked and stocked[0] == ordered[0] else "other"
+    return "other" if prices.same_unit(po_unit, "pc") else "pack"
+
+
+def convert_measure(qty, unit, to_unit):
+    """2.5 kg in g; both units must measure the same thing."""
+    return round(_to_float(qty) * _goods_measure(unit)[1] / _goods_measure(to_unit)[1], 6)
+
+
+def po_goods_qty(qty, stock_unit, po_unit, boxes=1):
+    """What received goods count for on their PO line, in the unit ordered:
+    ``qty`` (in stock units, all boxes together) turned into it, or the number
+    of boxes when the item was ordered by the box, bag, bottle or roll."""
+    kind = po_unit_kind(po_unit, stock_unit)
+    if kind == "measure":
+        return convert_measure(qty, stock_unit, po_unit)
+    if kind == "pack":
+        return float(boxes) if _to_float(qty) > 0 else 0.0
+    return _to_float(qty)
 
 
 def is_purchasable(material):
@@ -234,6 +298,12 @@ def fmt_dt(value, length=16):
     return text[:length].replace("T", " ")
 
 
+def local_day(value):
+    """The calendar day here of a stored moment (moments are kept in UTC: what
+    is done before 8 in the morning is still yesterday there)."""
+    return fmt_dt(value, 10)
+
+
 def fmt_qty(value, unit=""):
     """12.0 -> '12', 11.4 -> '11.4', None -> '—'; optional unit appended."""
     if value in (None, ""):
@@ -250,6 +320,21 @@ def fmt_qty(value, unit=""):
         sign = "-" if whole.startswith("-") else ""
         text = sign + "{:,}".format(int(whole.lstrip("-"))) + (("." + frac) if frac else "")
     return ("%s %s" % (text, unit)).strip() if unit else text
+
+
+def centavos(value):
+    """An amount to the centavo, half a centavo up (113.125 -> 113.13), as
+    the forms show it (IMS.centavos in app.js is the same sum)."""
+    amount = _to_float(value)
+    if abs(amount) >= 1e15:
+        return round(amount, 2)
+    return float(Decimal(repr(round(amount, 6))).quantize(Decimal("0.01"), ROUND_HALF_UP))
+
+
+def fmt_price(value):
+    """The price of one unit: at least centavos, up to 4 decimals (₱0.4167)."""
+    whole, _, cents = "{:,.4f}".format(_to_float(value)).partition(".")
+    return "₱%s.%s" % (whole, cents.rstrip("0").ljust(2, "0"))
 
 
 def fmt_peso(value):
@@ -289,10 +374,59 @@ def _collection_for(item_type):
 
 
 def _to_float(value, default=0.0):
+    """The number, or ``default`` for anything that isn't one.  "nan" and
+    "inf" count as not a number: they slip through every > and < check."""
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return default
+    return number if math.isfinite(number) else default
+
+
+# Above this a typed quantity or amount is a slip of the keyboard.
+MAX_NUMBER = 1e9
+OLDEST_DAY = "2000-01-01"
+
+
+def too_large(*values):
+    """An error text when a typed number can't be meant, else None."""
+    for value in values:
+        if abs(_to_float(value)) > MAX_NUMBER:
+            number = _to_float(value)
+            if abs(number) >= 1e15:
+                return "That number is too large. Check it."
+            return "%s is too large. Check the number." % fmt_qty(number)
+    return None
+
+
+def valid_day(value):
+    """A real calendar day written as YYYY-MM-DD?"""
+    try:
+        return date.fromisoformat(str(value or "")).isoformat() == value
+    except ValueError:
+        return False
+
+
+def check_day(value, label, past=False, future=False, needed=False, oldest=OLDEST_DAY):
+    """A typed date -> (ISO date or "", error).  ``past``: not after today;
+    ``future``: not before today; ``label`` names it in the message, e.g.
+    "the payment date"."""
+    text = str(value or "").strip()
+    if not text:
+        return "", ("Enter %s." % label if needed else None)
+    try:
+        # (fromisoformat also reads 20261231 and week dates.)
+        day = date.fromisoformat(text).isoformat() if len(text) == 10 else ""
+    except ValueError:
+        day = ""
+    if not day or day < oldest:
+        return "", "Pick %s on the calendar: %s isn't a date that can be right." % (label, text[:20])
+    said = label[:1].upper() + label[1:]
+    if past and day > today_iso():
+        return "", "%s can't be in the future." % said
+    if future and day < today_iso():
+        return "", "%s can't be in the past." % said
+    return day, None
 
 
 def get_item(item_type, item_id):
@@ -330,30 +464,43 @@ def record_txn(item_type, item_id, change_qty, txn_type,
 
 
 def adjust_stock(item_type, item_id, delta, txn_type,
-                 reference_id=None, user_id=None):
+                 reference_id=None, user_id=None, counted=False):
     """Move stock by ``delta`` AND record a matching ledger txn.
+    ``counted``: nothing moved, a count found more or less than the records.
 
     Returns the updated item (or None if the item does not exist)."""
     collection = _collection_for(item_type)
-    item = db.get(collection, item_id)
-    if not item:
-        return None
-    new_qty = _to_float(item.get("stock_qty", 0)) + float(delta)
-    item = db.update(collection, item_id, {"stock_qty": new_qty})
-    record_txn(item_type, item_id, delta, txn_type,
-               reference_id=reference_id, user_id=user_id)
+    with db._lock:              # two movements at once must both count
+        item = db.get(collection, item_id)
+        if not item:
+            return None
+        if item_type == "material" and counted and float(delta) < 0:
+            take_off_batches(item, -float(delta), reference_id, user_id)
+        # (Rounded, so that 4.5 less 4.35 less 0.15 is zero.)
+        new_qty = round(_to_float(item.get("stock_qty", 0)) + float(delta), 6) or 0.0
+        item = db.update(collection, item_id, {"stock_qty": new_qty})
+        record_txn(item_type, item_id, delta, txn_type,
+                   reference_id=reference_id, user_id=user_id)
+        if item_type == "material" and float(delta) < 0:
+            settle_batches(item_id, reference_id, user_id)
+        elif item_type == "material" and counted:
+            put_back_in_batches(item_id, delta, reference_id, user_id)
+        elif item_type == "material" and txn_type != "adjusted":
+            note_stock_in(item_id, reference_id, user_id)
     return item
 
 
-def record_adjustment(item_type, item_id, new_qty, reason, user_id=None):
-    """Set stock to an absolute value; log an Inventory_Adjustment + ledger txn."""
+@db.atomic
+def record_adjustment(item_type, item_id, new_qty, reason, user_id=None, counted=True):
+    """Set stock to an absolute value; log an Inventory_Adjustment + ledger txn.
+    ``counted=False``: the same goods in another unit, nothing was found."""
     collection = _collection_for(item_type)
     item = db.get(collection, item_id)
     if not item:
         return None
     old = _to_float(item.get("stock_qty", 0))
     delta = float(new_qty) - old
-    if delta == 0:
+    if abs(delta) < 1e-9:
         return item
     db.insert("inventory_adjustments", {
         "item_type": item_type,
@@ -366,7 +513,59 @@ def record_adjustment(item_type, item_id, new_qty, reason, user_id=None):
         "timestamp": now_iso(),
     })
     return adjust_stock(item_type, item_id, delta, "adjusted",
-                        reference_id="adjustment", user_id=user_id)
+                        reference_id="adjustment", user_id=user_id, counted=counted)
+
+
+def unit_change_problem(material, new_unit):
+    """Why a material can't be counted in ``new_unit`` from now on, or None.
+    Kilos can become grams (the figures are worked out); pieces can't become
+    boxes while there is stock or a recipe to turn into boxes."""
+    import packing_service
+    name, unit = material.get("name"), material.get("unit") or ""
+    if is_any_honey(material):
+        return "%s is counted in %s: the honey pages, batches and containers use kilos." % (name, unit)
+    if any(b.get("material_id") == material["id"] and box_status(b) in (BOX_AWAITING, BOX_HOLD)
+           for b in db.read("receiving_boxes")):
+        return "Boxes of %s are still waiting for inspection or on hold. Finish those first, then change the unit." % name
+    if any(l.get("material_id") == material["id"] for r in db.read("batch_records")
+           if r.get("status") == "In Progress" for l in r.get("dispensing") or []):
+        return "A batch in progress uses %s. Finish it first, then change the unit." % name
+    if _to_float(packing_service.held_by_teams("material").get(material["id"])) > 0:
+        return "The packing teams still hold %s. Have it used or returned first, then change the unit." % name
+    if po_unit_kind(new_unit, unit) == "measure":
+        return None
+    stock = _to_float(material.get("stock_qty"))
+    if abs(stock) > 1e-6:
+        return ("%s in stock can't be turned into %s. Bring the stock to zero first, or add a new item "
+                "counted in %s." % (fmt_qty(stock, unit), new_unit, new_unit))
+    products = {p["id"]: p.get("name") for p in db.read("products")}
+    used = sorted({products.get(l.get("product_id")) or "?" for l in db.read("bill_of_materials")
+                   if l.get("material_id") == material["id"]})
+    if used:
+        return ("The recipe of %s measures %s in %s. Take it off the recipe first, or add a new item "
+                "counted in %s." % (", ".join(used[:4]) + (" and others" if len(used) > 4 else ""),
+                                    name, unit, new_unit))
+    return None
+
+
+def convert_unit(material, new_unit, user_id=None):
+    """The material is counted in ``new_unit`` now (unit_change_problem said
+    it can be): its stock, reorder level and recipe amounts keep meaning the
+    same weight.  Returns the new reorder level."""
+    unit = material.get("unit") or ""
+    if po_unit_kind(new_unit, unit) != "measure":
+        return _to_float(material.get("reorder_level"))
+    db.update("raw_materials", material["id"], {"unit": new_unit})
+    record_adjustment("material", material["id"],
+                      convert_measure(material.get("stock_qty"), unit, new_unit),
+                      "Counted in %s instead of %s" % (new_unit, unit), user_id, counted=False)
+    for line in db.query("bill_of_materials", material_id=material["id"]):
+        if line.get("batch_qty") not in (None, "") and not line.get("batch_unit"):
+            db.update("bill_of_materials", line["id"], {"batch_unit": unit})
+        if line.get("qty_per_unit") not in (None, ""):
+            db.update("bill_of_materials", line["id"], {
+                "qty_per_unit": convert_measure(line["qty_per_unit"], unit, new_unit)})
+    return convert_measure(material.get("reorder_level"), unit, new_unit)
 
 
 # --- Products IN / OUT -----------------------------------------------------
@@ -380,6 +579,7 @@ PRODUCT_OUT_REASONS = ["Samples / giveaway", "Issued to a team",
                        "Count correction"]
 
 
+@db.atomic
 def record_product_movement(product_id, direction, qty, reason, person="",
                             reference="", notes="", user_id=None):
     """Take finished goods IN or issue them OUT.  Returns (movement, error)."""
@@ -392,11 +592,19 @@ def record_product_movement(product_id, direction, qty, reason, person="",
     if reason not in (PRODUCT_IN_REASONS if direction == "IN"
                       else PRODUCT_OUT_REASONS):
         return None, "Choose the reason."
-    qty = _to_float(qty)
-    if qty <= 0:
-        return None, "Enter a quantity above zero."
     stock = _to_float(product.get("stock_qty"))
     unit = product.get("unit") or ""
+    if _goods_measure(unit):
+        qty = _to_float(qty)
+        if qty <= 0:
+            return None, "Enter a quantity above zero."
+        err = too_large(qty)
+    elif direction == "OUT" and stock > 0 and abs(_to_float(qty) - stock) < 0.0005:
+        qty, err = stock, None      # everything left, also part of a piece
+    else:
+        qty, err = whole_qty(qty, product.get("name"))
+    if err:
+        return None, err
     if direction == "OUT" and qty > stock + 1e-9:
         return None, "Only %s in stock — you can't issue %s." % (
             fmt_qty(stock, unit), fmt_qty(qty, unit))
@@ -443,6 +651,9 @@ TXN_LABELS = {
     "packed": "Packed", "adjusted": "Count adjustment",
     "received": "Received", "consumed": "Used in production",
     "qc_passed": "Honey QC passed", "qc_failed": "Honey QC failed",
+    "byproduct": "By-product of a batch",
+    "honey_out": "Honey sent to a product", "honey_lost": "Honey lost",
+    "to_packing": "Released to packing", "packing_return": "Returned by packing",
     "stock_in": "IN (by hand)", "stock_out": "OUT (by hand)",
 }
 
@@ -478,7 +689,7 @@ def product_in_out_report(date_from, date_to):
         after_from = after_to = 0.0
         ins, outs = {}, {}
         for t in txns.get(p["id"], []):
-            day = (t.get("timestamp") or "")[:10]
+            day = local_day(t.get("timestamp"))
             change = _to_float(t.get("change_qty"))
             if day >= date_from:
                 after_from += change
@@ -533,18 +744,487 @@ def product_in_out_report(date_from, date_to):
     }
 
 
+# --- Products: made now, or archived ----------------------------------------
+# An archived product is no longer made.  It is never deleted: its history
+# stays, and stock left over can still be sold, packed, moved out and counted.
+ARCHIVED_LABEL = "no longer made"
+
+
+def is_active(product):
+    """True unless the product was archived (records from before archiving
+    have no ``active`` field: they are active)."""
+    active = (product or {}).get("active")
+    return bool(product) and (active is None or bool(active))
+
+
+def _in_catalog_order(products):
+    return sorted(products, key=lambda p: (int(p.get("sort_order") or 9999),
+                                           p.get("name") or ""))
+
+
+def active_products():
+    """The products made now: what a batch, a recipe, a request for
+    ingredients or the production plan can be about."""
+    return _in_catalog_order(p for p in db.read("products") if is_active(p))
+
+
+def _packing_stock_of_products():
+    """product id -> qty the packing teams hold (``packing_stock``)."""
+    held = {}
+    for row in db.read("packing_stock"):
+        if row.get("item_type") == "product":
+            held[row.get("item_id")] = held.get(row.get("item_id"), 0.0) + _to_float(row.get("qty"))
+    return held
+
+
+def product_label(product):
+    """The name for a picker; an archived product says so."""
+    name = (product or {}).get("name") or ""
+    return name if is_active(product) else "%s (%s)" % (name, ARCHIVED_LABEL)
+
+
+def sellable_products():
+    """What can still be sold, packed, issued or counted: the products made
+    now, plus archived ones with stock left (here or with a packing team).
+    Each row carries ``label``, the name to show."""
+    held = _packing_stock_of_products()
+    return [dict(p, label=product_label(p), archived=not is_active(p))
+            for p in _in_catalog_order(db.read("products"))
+            if is_active(p) or _to_float(p.get("stock_qty")) > 0
+            or held.get(p["id"], 0.0) > 0]
+
+
+def not_sold_anymore(product):
+    """Why an archived product can't be ordered any more, or ""."""
+    if is_active(product) or any(p["id"] == product["id"] for p in sellable_products()):
+        return ""
+    return "%s is %s and none is left in stock." % (product.get("name"), ARCHIVED_LABEL)
+
+
+_SIZE_WORDS = {"ml": ("mL", 1), "l": ("mL", 1000), "liter": ("mL", 1000),
+               "liters": ("mL", 1000), "litre": ("mL", 1000),
+               "litres": ("mL", 1000), "g": ("g", 1), "gram": ("g", 1),
+               "grams": ("g", 1), "kg": ("g", 1000), "kilo": ("g", 1000)}
+_SIZE_TEXT = re.compile(r"(\d+(?:\.\d+)?)\s*([a-z]+)\b", re.I)
+
+
+def parse_size(text):
+    """'3.7 Liter' -> (3700.0, 'mL'); '1 kg' -> (1000.0, 'g'); (None, '')
+    when the text names no size."""
+    for amount, word in _SIZE_TEXT.findall(text or ""):
+        if word.lower() in _SIZE_WORDS:
+            unit, factor = _SIZE_WORDS[word.lower()]
+            return round(float(amount) * factor, 3), unit
+    return None, ""
+
+
+SIZE_UNITS = ["mL", "L", "g", "kg"]
+
+
+def _place_in_order(group, family):
+    """sort_order for a new product: beside its family, else its group."""
+    products = db.read("products")
+    for same in ([p for p in products if family and p.get("family") == family],
+                 [p for p in products if group and p.get("product_group") == group],
+                 products):
+        orders = [int(p.get("sort_order") or 0) for p in same]
+        if orders and max(orders):
+            return max(orders)
+    return 1
+
+
+def save_product(fields, product_id=None, may_price=False):
+    """Add a product, or change one.  Returns (product, error).
+
+    Only the keys in ``fields`` are touched, and a blank price or size keeps
+    the saved one.  ``may_price``: only the admin roles set a selling price;
+    a price from anyone else is ignored."""
+    def text(key, limit=120):
+        return re.sub(r"\s+", " ", str(fields.get(key) or "")).strip()[:limit]
+
+    with db._lock:
+        saved = db.get("products", product_id) if product_id else None
+        if product_id and not saved:
+            return None, "Product not found."
+        others = [p for p in db.read("products") if not saved or p["id"] != saved["id"]]
+        changes = {}
+        if "name" in fields or not saved:
+            changes["name"] = text("name")
+            if not changes["name"]:
+                return None, "Product name is required."
+            twin = next((p for p in others if (p.get("name") or "").strip().lower()
+                         == changes["name"].lower()), None)
+            if twin:
+                return None, "%s is already on the list%s." % (
+                    twin.get("name"), "" if is_active(twin) else ", under Archived. Restore it")
+        if "sku" in fields or not saved:
+            changes["sku"] = text("sku", 40)
+            twin = changes["sku"] and next(
+                (p for p in others if (p.get("sku") or "").strip().lower()
+                 == changes["sku"].lower()), None)
+            if twin:
+                return None, "SKU %s is already used by %s." % (changes["sku"], twin.get("name"))
+        if text("unit", 20) or not saved:
+            changes["unit"] = text("unit", 20) or "pc"
+        for key in ("product_group", "family"):
+            if text(key):
+                changes[key] = text(key)
+        # The size: a number and a unit, and the same as text (variant).
+        if "variant" in fields:
+            changes["variant"] = text("variant", 40)
+            size = parse_size(changes["variant"])
+            if size[0] and changes["variant"] != (saved or {}).get("variant"):
+                changes["size_qty"], changes["size_unit"] = size
+        if str(fields.get("size_qty") or "").strip():
+            amount, unit = _to_float(fields.get("size_qty")), text("size_unit", 10)
+            if not 0 < amount < 1e6 or unit not in SIZE_UNITS:
+                return None, "Enter the size as a number, with mL, L, g or kg."
+            changes["size_qty"], changes["size_unit"] = parse_size("%.6f %s" % (amount, unit))
+            old = ((saved or {}).get("size_qty"), (saved or {}).get("size_unit"))
+            if not changes.get("variant") and (changes["size_qty"], changes["size_unit"]) != old:
+                changes["variant"] = "%g %s" % (amount, unit)
+        if may_price and str(fields.get("price") or "").strip():
+            price = _to_float(fields.get("price"), -1.0)
+            if not 0 <= price < 1e9:
+                return None, "The price must be a number, zero or more."
+            changes["price"] = round(price, 2)
+        if saved:
+            product = db.update("products", saved["id"], changes)
+            if changes.get("price"):    # batches finished before it had one
+                import costing_service
+                costing_service.fill_missing()
+            return product, None
+        changes.setdefault("variant", "")
+        changes.setdefault("product_group", "Others")
+        if not changes.get("family"):
+            # "Pure Honey 100 mL" -> "Pure Honey"
+            changes["family"] = _SIZE_TEXT.sub("", changes["name"]).strip(" -,") or changes["name"]
+        return db.insert("products", dict({
+            "price": 0.0, "size_qty": None, "size_unit": "", "stock_qty": 0.0,
+            "reorder_level": 0, "location": "Finished Products Area", "category": "finished",
+            "active": True, "recipe_yield": None, "recipe_note": "",
+            "sort_order": _place_in_order(changes["product_group"], changes["family"]),
+            "created_at": now_iso(),
+        }, **changes)), None
+
+
+def set_product_active(product_id, active):
+    """Archive a product (no longer made) or restore it.  Never deleted.
+    Returns (product, error)."""
+    product = db.get("products", product_id)
+    if not product:
+        return None, "Product not found."
+    return db.update("products", product["id"], {"active": bool(active)}), None
+
+
 # --- Bill of materials -----------------------------------------------------
-def requirements_for(product_id, qty):
-    """Per-material requirement rows for producing ``qty`` of a product."""
-    qty = _to_float(qty)
-    rows = []
-    for line in db.query("bill_of_materials", product_id=int(product_id)):
-        material = db.get("raw_materials", line.get("material_id"))
-        if not material:
+# A recipe is written for one batch, as the client measures it: "13 L honey,
+# 1.5 boxes of lemon and 6 kg of ginger make 83 bottles".  What one piece
+# takes is worked out from that each time it is needed, because a box of
+# lemon is as big as the latest delivery says and a litre of honey weighs
+# what the settings say.
+PACK_UNITS = ("box", "sack")
+# Amount units a recipe line may use -> (what it measures, size in kg / L).
+_MEASURES = {"kg": ("weight", 1.0), "g": ("weight", 0.001),
+             "l": ("volume", 1.0), "ml": ("volume", 0.001)}
+RECIPE_UNITS = ["kg", "g", "L", "mL"] + list(PACK_UNITS)
+
+
+def used_qty(line):
+    """What a dispensing line of a batch really took: the actual quantity
+    when it was recorded, else the theoretical one."""
+    actual = line.get("actual_qty")
+    return _to_float(line.get("theoretical_qty")) if actual in (None, "") \
+        else _to_float(actual)
+
+
+def _measures_stock_unit(box, po_line, boxes_on_line):
+    """Whether a received box says how much is in one box.  Goods received
+    against a PO used to come up filled in as one box holding the whole
+    order; that is the order, not the size of a box."""
+    if not po_line:
+        return True
+    ordered, declared = _to_float(po_line.get("qty")), _to_float(box.get("declared_qty"))
+    if (po_line.get("unit") or "").strip().lower() in PACK_UNITS:
+        if box.get("counted_by_box") and (box.get("unit") or "").strip().lower() not in PACK_UNITS:
+            return True
+        return declared > ordered + 1e-9    # else it is a number of boxes
+    return not (boxes_on_line == 1 and declared >= ordered - 1e-9)
+
+
+def pack_size(material_id):
+    """How much is in one box / sack of a material, from receiving: the
+    average per box in its latest accepted delivery.  Returns {"qty", "unit",
+    "ref", "delivery_id", "date"}, or None until one was accepted."""
+    try:
+        material_id = int(material_id)
+    except (TypeError, ValueError):
+        return None
+    boxes = [b for b in db.read("receiving_boxes") if b.get("material_id") == material_id]
+    if not boxes:
+        return None
+    unit = (db.get("raw_materials", material_id) or {}).get("unit") or boxes[0].get("unit") or ""
+    po_lines = {(po["id"], line.get("line_no")): line
+                for po in db.read("purchase_orders") for line in po.get("items") or []}
+    on_line = {}
+    for b in boxes:
+        key = (b.get("batch_id"), b.get("po_id"), b.get("po_line_no"))
+        on_line[key] = on_line.get(key, 0) + 1
+    sizes = {}
+    for b in boxes:
+        if box_status(b) != BOX_ACCEPTED or _to_float(b.get("declared_qty")) <= 0:
             continue
-        qty_per_unit = _to_float(line.get("qty_per_unit", 0))
-        required = qty_per_unit * qty
-        on_hand = current_stock("material", material["id"])
+        key = (b.get("batch_id"), b.get("po_id"), b.get("po_line_no"))
+        if _measures_stock_unit(b, po_lines.get(key[1:]), on_line[key]):
+            sizes.setdefault(b.get("batch_id"), []).append(in_unit(b["declared_qty"], b.get("unit"), unit))
+    deliveries = [d for d in db.read("receiving_batches") if d["id"] in sizes]
+    if not deliveries:
+        return None
+    latest = max(deliveries, key=lambda d: (d.get("received_date") or "",
+                                            d.get("received_time") or "", d["id"]))
+    found = sizes[latest["id"]]
+    return {"qty": round(sum(found) / len(found), 3), "unit": unit,
+            "ref": latest.get("ref_no") or "", "delivery_id": latest["id"],
+            "date": latest.get("received_date") or ""}
+
+
+def pack_measured_materials():
+    """Ids of the materials a recipe measures by the box or sack: receiving
+    must count how much is really in one."""
+    return {line.get("material_id") for line in db.read("bill_of_materials")
+            if (line.get("batch_unit") or "").lower() in PACK_UNITS}
+
+
+class RecipeFacts:
+    """What the amount of a recipe line depends on, each read once: pass one
+    along when working through many lines."""
+
+    def __init__(self):
+        self.products = {p["id"]: p for p in db.read("products")}
+        self.materials = {m["id"]: m for m in db.read("raw_materials")}
+        self.honey_kg_per_liter = settings_service.honey_kg_per_liter()
+        self.raw_honey_id = next((m["id"] for name in ("Raw Honey", "Honey")
+                                  for m in self.materials.values() if m.get("name") == name), None)
+        self._lines = self._packs = self._usage = None
+
+    def cost(self, material):
+        """material_unit_cost, with the raw honey already read."""
+        return material_unit_cost(material, self.materials.get(self.raw_honey_id))
+
+    def lines(self, product_id):
+        if self._lines is None:
+            self._lines = {}
+            for line in db.read("bill_of_materials"):
+                if line.get("material_id") in self.materials:
+                    self._lines.setdefault(line.get("product_id"), []).append(line)
+        return self._lines.get(product_id, [])
+
+    def pack(self, material_id):
+        self._packs = self._packs or {}
+        if material_id not in self._packs:
+            self._packs[material_id] = pack_size(material_id)
+        return self._packs[material_id]
+
+    def set_pack(self, material_id, pack):
+        """Use this box size instead of the latest delivery's (pack_size)."""
+        self._packs = self._packs or {}
+        self._packs[material_id] = pack
+
+    def average_use(self, product_id, material_id):
+        """(quantity per piece, batches) over the finished batches that used
+        the material; (None, 0) when there is none.  A batch that filled
+        several sizes is left out: its amounts belong to all of them."""
+        if self._usage is None:
+            self._usage = {}
+            for rec in db.read("batch_records"):
+                made = _to_float(rec.get("actual_yield"))
+                if not rec.get("stock_posted") or made <= 0 or len(rec.get("outputs") or []) > 1:
+                    continue
+                took = {}
+                for line in rec.get("dispensing") or []:
+                    mid = line.get("material_id")
+                    took[mid] = took.get(mid, 0.0) + in_unit(
+                        used_qty(line), line.get("unit"), (self.materials.get(mid) or {}).get("unit"))
+                for mid, qty in took.items():
+                    if qty > 0:
+                        u = self._usage.setdefault((rec.get("product_id"), mid), [0.0, 0.0, 0])
+                        u[0] += qty
+                        u[1] += made
+                        u[2] += 1
+        used, made, batches = self._usage.get((product_id, material_id), (0.0, 0.0, 0))
+        return (used / made, batches) if batches else (None, 0)
+
+
+def to_stock_qty(qty, unit, material, facts=None):
+    """A recipe amount in the material's stock unit, and where the conversion
+    came from.  Returns (qty or None, text); None when it can't be worked
+    out (a box or sack of something never received by the box)."""
+    qty = _to_float(qty)
+    stock_unit = (material or {}).get("unit") or ""
+    unit = (unit or "").strip()
+    if not unit or unit.lower() == stock_unit.lower():
+        return qty, ""
+    if unit.lower() in PACK_UNITS:
+        pack = facts.pack(material["id"]) if facts else pack_size(material["id"])
+        if not pack:
+            return None, "no accepted delivery yet to say how much is in one %s" % unit
+        return qty * pack["qty"], "%s per %s, from delivery %s" % (
+            fmt_qty(pack["qty"], stock_unit), unit, pack["ref"])
+    have, want = _MEASURES.get(unit.lower()), _MEASURES.get(stock_unit.lower())
+    if not have or not want:
+        return None, "%s can't be turned into %s" % (unit, stock_unit)
+    base = qty * have[1]
+    if have[0] == want[0]:
+        return base / want[1], ""
+    if not is_any_honey(material):
+        return None, "%s can't be turned into %s" % (unit, stock_unit)
+    density = facts.honey_kg_per_liter if facts else settings_service.honey_kg_per_liter()
+    base = base * density if have[0] == "volume" else base / density
+    return base / want[1], "1 L of honey = %s" % fmt_qty(density, "kg")
+
+
+def is_any_honey(material):
+    """Liquid honey, passed or for processing: it can be measured in litres."""
+    name = ((material or {}).get("name") or "").strip()
+    return name.lower() in HONEY_NAMES or name == PROCESSING_HONEY
+
+
+def _resolve_line(line, facts):
+    """(qty per piece or None, source text, asked when a batch starts)."""
+    material = facts.materials.get(line.get("material_id"))
+    if not line.get("ask"):
+        if line.get("batch_qty") in (None, ""):
+            stored = _to_float(line.get("qty_per_unit"))
+            return (stored, "", False) if stored > 0 else (None, "amount not set", True)
+        made = _to_float((facts.products.get(line.get("product_id")) or {}).get("recipe_yield"))
+        if made <= 0:
+            return None, "the recipe doesn't say how many pieces one batch makes", True
+        qty, why = to_stock_qty(line["batch_qty"], line.get("batch_unit"), material, facts)
+        if qty is not None:
+            return (qty / made, why, False) if qty > 0 else (None, "amount not set", True)
+    else:
+        why = "weighed when the batch starts"
+    average, batches = facts.average_use(line.get("product_id"), line.get("material_id"))
+    if average is None:
+        return None, why, True
+    return average, "%s; estimate from %s" % (
+        why, "the last finished batch" if batches == 1 else "%d finished batches" % batches), True
+
+
+def line_qty_per_unit(line, facts=None):
+    """How much of its material one piece takes, in the stock unit, and where
+    the figure came from: (qty or None, source text).
+
+    THE way to read a recipe line.  None means the amount isn't known: show
+    it as "amount needed" / cost "incomplete", never as 0 or free."""
+    return _resolve_line(line, facts or RecipeFacts())[:2]
+
+
+def store_line_figures(lines, facts=None):
+    """Set ``qty_per_unit`` on recipe lines about to be saved: a copy of the
+    resolved figure (None when unknown) for the MySQL export.  The app itself
+    always asks line_qty_per_unit."""
+    facts = facts or RecipeFacts()
+    for line in lines:
+        if line.get("ask") or line.get("batch_qty") not in (None, ""):
+            qty, _, asked = _resolve_line(line, facts)
+            line["qty_per_unit"] = None if asked or qty is None else round(qty, 6)
+    return lines
+
+
+def recipe_units(material):
+    """The units a recipe may use for a material, its stock unit first.
+    Litres are for honey only: nothing else has a known weight per litre."""
+    stock_unit = (material or {}).get("unit") or ""
+    kind = _MEASURES.get(stock_unit.lower(), ("", 0))[0]
+    units = [u for u in ("kg", "g", "L", "mL")
+             if kind and (_MEASURES[u.lower()][0] == kind or is_any_honey(material))]
+    return [stock_unit] + [u for u in units + list(PACK_UNITS)
+                           if u.lower() != stock_unit.lower()]
+
+
+def is_packaging_line(line, material):
+    """Packaging is counted per piece, not measured for the batch."""
+    return (not line.get("ask") and line.get("batch_qty") in (None, "")
+            and material_category(material or {}) == "packaging")
+
+
+def save_recipe(product_id, makes, lines, note=None):
+    """Replace a product's recipe.  ``makes`` = pieces one batch makes;
+    ``lines`` = [{"material_id", "qty", "unit", "ask", "per_piece"}], where a
+    ``per_piece`` line (packaging) counts for one piece, the others for the
+    whole batch.  Returns (product, error)."""
+    product = db.get("products", product_id)
+    if not product:
+        return None, "Product not found."
+    if not is_active(product):
+        return None, "%s is archived. Restore it before changing its recipe." % product.get("name")
+    makes = _to_float(makes)
+    if not 0 < makes <= 1e6 or makes != int(makes):
+        return None, "Enter how many pieces one batch makes, as a whole number."
+    rows, used = [], set()
+    old = {l.get("material_id"): l for l in db.query("bill_of_materials",
+                                                     product_id=product["id"])}
+    for line in lines:
+        ask = bool(line.get("ask"))
+        raw_qty = str(line.get("qty") if line.get("qty") is not None else "").strip()
+        if not line.get("material_id"):
+            if raw_qty:
+                return None, "Choose the material for the amount %s." % raw_qty
+            continue
+        material = db.get("raw_materials", line["material_id"])
+        if not material:
+            return None, "Choose the materials from the list."
+        name = material.get("name")
+        if material["id"] in used:
+            return None, "%s is on the recipe twice. Put it on one line." % name
+        used.add(material["id"])
+        qty, unit = _to_float(raw_qty), (line.get("unit") or "").strip()
+        if not ask and not 0 < qty < 1e6:
+            return None, "Enter how much %s goes in, or set it to be weighed at the start." % name
+        allowed = {u.lower(): u for u in recipe_units(material)}
+        if unit and unit.lower() not in allowed:
+            return None, "%s can't be measured in %s." % (name, unit)
+        unit = "" if unit.lower() == (material.get("unit") or "").lower() else \
+            allowed.get(unit.lower(), "")
+        per_piece = bool(line.get("per_piece")) and not ask
+        rows.append({
+            "product_id": product["id"], "material_id": material["id"],
+            "qty_per_unit": round(qty, 6) if per_piece else None,
+            "batch_qty": None if per_piece or ask else round(qty, 6),
+            "batch_unit": "" if per_piece or ask else unit, "ask": ask,
+            "notes": (old.get(material["id"]) or {}).get("notes") or ""})
+    if not rows:
+        return None, "Add at least one ingredient."
+    changes = {"recipe_yield": makes}
+    if note is not None:
+        changes["recipe_note"] = note.strip()[:600]
+    with db._lock:
+        product = db.update("products", product["id"], changes)
+        store_line_figures(rows)
+        kept = [l for l in db.read("bill_of_materials") if l.get("product_id") != product["id"]]
+        next_id = db.next_id("bill_of_materials")
+        for i, row in enumerate(rows):
+            row["id"] = next_id + i
+        db.write("bill_of_materials", kept + rows)
+    return product, None
+
+
+def requirements_for(product_id, qty, facts=None):
+    """Per-material requirement rows for producing ``qty`` of a product.
+
+    ``required`` and ``shortfall`` are None when the amount isn't known;
+    ``ask`` marks a line whose amount is entered when the batch starts (what
+    is shown until then is at best an estimate)."""
+    qty = _to_float(qty)
+    facts = facts or RecipeFacts()
+    rows = []
+    for line in facts.lines(int(product_id)):
+        material = facts.materials[line["material_id"]]
+        qty_per_unit, source, ask = _resolve_line(line, facts)
+        known = qty_per_unit is not None
+        required = qty_per_unit * qty if known else None
+        on_hand = _to_float(material.get("stock_qty"))
         rows.append({
             "material_id": material["id"],
             "material_name": material.get("name"),
@@ -552,13 +1232,122 @@ def requirements_for(product_id, qty):
             "qty_per_unit": qty_per_unit,
             "required": required,
             "on_hand": on_hand,
-            "shortfall": max(0.0, required - on_hand),
+            "shortfall": max(0.0, required - on_hand) if known else None,
+            "ask": ask,
+            "source": source,
+            "notes": line.get("notes") or "",
+            "purchasable": is_purchasable(material),
         })
     return rows
 
 
+def dispense_qty(qty, unit):
+    """An amount to weigh or count out: whole pieces (you can't take 2.7
+    lemons), otherwise to the gram."""
+    if (unit or "").strip().lower() in ("pc", "pcs", "piece", "pieces"):
+        return float(math.ceil(round(qty, 3) - 1e-9))
+    return round(qty, 3)
+
+
 def can_produce(product_id, qty):
-    return all(r["shortfall"] <= 0 for r in requirements_for(product_id, qty))
+    """True when every amount is known and in stock."""
+    return all(r["shortfall"] is not None and r["shortfall"] <= 0
+               for r in requirements_for(product_id, qty))
+
+
+def possible_output(product_ids, material_id, qty, facts=None):
+    """How many pieces ``qty`` of one ingredient could fill, per size: the
+    recipe scaled up or down.  Returns [{"product", "each", "pieces", "left"}]
+    (``each`` / ``left`` in the stock unit; None when the recipe has no amount
+    for it).  Only a guide: the person in charge decides what is made."""
+    facts = facts or RecipeFacts()
+    qty = _to_float(qty)
+    rows = []
+    for pid in product_ids:
+        product = facts.products.get(pid)
+        line = next((l for l in facts.lines(pid) if l["material_id"] == material_id), None)
+        each = line_qty_per_unit(line, facts)[0] if line else None
+        if not product or not each:
+            if product:
+                rows.append({"product": product, "each": None, "pieces": None, "left": None})
+            continue
+        pieces = whole_pieces(qty, each)
+        rows.append({"product": product, "each": each, "pieces": pieces,
+                     "left": round(max(0.0, qty - pieces * each), 3)})
+    return rows
+
+
+def honey_guide(kg):
+    """What some passed honey could fill, for each size of the products sold
+    as honey: possible_output rows, ``left`` also in litres (``left_l``)."""
+    facts = RecipeFacts()
+    sizes = [p["id"] for name in HONEY_PASS_PRODUCTS for p in family_products({"family": name})]
+    rows = possible_output(sizes, _honey_material_id(), kg, facts)
+    return [dict(r, left_l=round(r["left"] / facts.honey_kg_per_liter, 2))
+            for r in rows if r["each"]]
+
+
+def whole_pieces(qty, each):
+    """Full pieces only; a rounding hair short of one more still counts."""
+    return int(math.floor(qty / each + 1e-4)) if each and qty > 0 else 0
+
+
+def family_products(product, active_only=True):
+    """Every size of a product, smallest first (itself when it has no family)."""
+    family = (product or {}).get("family")
+    rows = [p for p in db.read("products")
+            if (p.get("family") == family if family else p["id"] == (product or {}).get("id"))
+            and (is_active(p) or not active_only)]
+    return sorted(rows, key=lambda p: (not p.get("size_qty"), _to_float(p.get("size_qty")),
+                                       int(p.get("sort_order") or 9999), p["id"]))
+
+
+def is_byproduct(material):
+    """Powder kept from what is left after juicing: made here, and free
+    because the product it was left over from carries the cost."""
+    return bool((material or {}).get("internal")) \
+        and (material.get("name") or "") != PROCESSING_HONEY
+
+
+def byproduct_materials():
+    """The internal materials a finished batch can add leftover powder to."""
+    return sorted((m for m in db.read("raw_materials") if is_byproduct(m)),
+                  key=lambda m: m.get("name") or "")
+
+
+def material_unit_cost(material, raw_honey=None):
+    """What one stock unit of a material costs, or None when no price was
+    entered yet (never 0, which would read as free).  A by-product is 0.
+    Honey that failed its check was bought like the rest: it costs what Raw
+    Honey costs now (nothing is stored on it); ``raw_honey``: that material,
+    when it was read already."""
+    if is_byproduct(material):
+        return 0.0
+    if (material or {}).get("name") == PROCESSING_HONEY:
+        material = raw_honey or db.get("raw_materials", _honey_material_id())
+    cost = _to_float((material or {}).get("unit_cost"))
+    return cost if cost > 0 else None
+
+
+def recipe_unit_cost(product_id, facts=None):
+    """Material cost of one piece by the recipe: (cost, [what is missing]).
+    With anything missing the cost is incomplete and must be shown so."""
+    facts = facts or RecipeFacts()
+    cost, missing = 0.0, []
+    lines = facts.lines(int(product_id))
+    if not lines:
+        missing.append("no recipe yet")
+    for line in lines:
+        material = facts.materials[line["material_id"]]
+        qty = line_qty_per_unit(line, facts)[0]
+        price = material_unit_cost(material)
+        if qty is None:
+            missing.append("%s: amount needed" % material.get("name"))
+        if price is None:
+            missing.append("%s: no price yet" % material.get("name"))
+        if qty is not None and price is not None:
+            cost += qty * price
+    return cost, missing
 
 
 # --- Production ------------------------------------------------------------
@@ -575,6 +1364,9 @@ def record_production(product_id, qty, user_id=None, rejected=0.0, damaged=0.0):
         return None, "Quantity must be greater than zero."
 
     rows = requirements_for(product_id, qty)
+    unknown = [r["material_name"] for r in rows if r["required"] is None]
+    if unknown:
+        return None, "Enter how much is needed of %s first." % ", ".join(unknown)
     short = [r for r in rows if r["shortfall"] > 0]
     if short:
         names = ", ".join(r["material_name"] for r in short)
@@ -710,6 +1502,44 @@ def parse_qr_token(token):
     return None, None
 
 
+def check_production_request(product_id, qty, item_lines, needed_by="", urgency="Normal"):
+    """The "request recipe ingredients" form: (clean lines, error).  A line
+    without an amount is left out; powder made here can't be bought."""
+    if not is_active(db.get("products", product_id) if product_id else None):
+        return None, "Choose a product that is still made."
+    pieces = _to_float(qty)
+    if pieces <= 0 or pieces != int(pieces):
+        return None, "Enter how many pieces to make, as a whole number above zero."
+    problem = too_large(pieces) or check_day(needed_by, "the date it is needed by", future=True)[1]
+    if problem:
+        return None, problem
+    if urgency not in URGENCY_LEVELS:
+        return None, "Choose the urgency from the list."
+    lines, seen = [], set()
+    for line in item_lines:
+        material = db.get("raw_materials", line.get("material_id")) if line.get("material_id") else None
+        typed = str(line.get("requested_qty") if line.get("requested_qty") is not None else "").strip()
+        if not typed:
+            continue
+        if not material:
+            return None, "Choose the materials from the list."
+        wanted = _to_float(typed, -1.0)
+        if wanted < 0:
+            return None, "Enter how much %s to request as a number, zero or more." % material.get("name")
+        if wanted == 0 or not is_purchasable(material):
+            continue
+        if too_large(wanted):
+            return None, "%s: %s" % (material.get("name"), too_large(wanted))
+        if material["id"] in seen:
+            return None, "%s is listed twice. Put it on one line." % material.get("name")
+        seen.add(material["id"])
+        lines.append({"material_id": material["id"], "requested_qty": wanted, "note": line.get("note") or ""})
+    if not lines:
+        return None, "At least one material must have a request quantity above zero."
+    return lines, None
+
+
+@db.atomic
 def create_production_request(requestor_id, product_id, qty, item_lines,
                               reason="", remarks="", needed_by="",
                               urgency="Normal"):
@@ -718,24 +1548,27 @@ def create_production_request(requestor_id, product_id, qty, item_lines,
     ``item_lines``: list of {material_id, requested_qty, note}.  ``reason`` is
     mandatory for the client (why the buy is needed — out of stock, bigger
     batch, spoilage, …) and is shown to the approver."""
-    import purchasing_service as purchasing   # (imports this module)
+    import prices_service as prices           # (both import this module)
+    import purchasing_service as purchasing
     product = db.get("products", product_id)
     requestor = db.get("users", requestor_id) or {}
     suppliers = {s["id"]: s.get("name") for s in db.read("suppliers")}
     items = []
-    for i, line in enumerate(item_lines, start=1):
+    for line in item_lines:
         material = db.get("raw_materials", line["material_id"]) or {}
+        if not is_purchasable(material):
+            continue                    # made here: there is nobody to buy it from
         qty_wanted = _to_float(line.get("requested_qty", 0))
-        cost = _to_float(material.get("unit_cost"))
+        cost = prices.last_purchase_price(material["id"])
         items.append({
-            "item_id": i,
+            "item_id": len(items) + 1,
             "material_id": int(line["material_id"]),
             "name": material.get("name") or "",
             "purpose_use": "Production of %s" % (product.get("name") if product else "a batch"),
             "unit": material.get("unit") or "",
             "requested_qty": qty_wanted,
-            "est_unit_cost": round(cost, 2),
-            "est_total": round(cost * qty_wanted, 2),
+            "est_unit_cost": round(cost, 4),
+            "est_total": centavos(cost * qty_wanted),
             "preferred_supplier": suppliers.get(material.get("supplier_id")) or "",
             "preferred_supplier_id": material.get("supplier_id")
             if material.get("supplier_id") in suppliers else None,
@@ -795,6 +1628,7 @@ def decided_qty(item, decision, action="approve"):
     return int(approved) if float(approved).is_integer() else approved
 
 
+@db.atomic
 def apply_decision(request_id, decisions, remarks, action, decider_id=None):
     """Apply an approval decision.
 
@@ -841,13 +1675,25 @@ def apply_decision(request_id, decisions, remarks, action, decider_id=None):
 
 
 # --- Internal sales requests (finished-goods release) ----------------------
+def whole_qty(value, name):
+    """Pieces of a product, typed on a form -> (number, error): finished goods
+    are sold, returned and counted by the whole piece."""
+    qty = _to_float(value)
+    if qty <= 0 or qty != int(qty):
+        return 0.0, "%s: enter the quantity as a whole number above zero." % (name or "Product")
+    return qty, too_large(qty)
+
+
+@db.atomic
 def create_sales_request(requestor_id, product_id, qty, remarks=""):
     product = db.get("products", product_id)
     if not product:
         return None, "Product not found."
-    qty = _to_float(qty)
-    if qty <= 0:
-        return None, "Quantity must be greater than zero."
+    if not_sold_anymore(product):
+        return None, not_sold_anymore(product)
+    qty, err = whole_qty(qty, product.get("name"))
+    if err:
+        return None, err
     req = db.insert("sales_requests", {
         "product_id": int(product_id),
         "product_name": product.get("name"),
@@ -864,10 +1710,17 @@ def create_sales_request(requestor_id, product_id, qty, remarks=""):
     return req, None
 
 
+@db.atomic
 def decide_sales_request(request_id, decision, remarks, decider_id=None):
+    """Approve or reject a request that still waits.  Returns (request, error)."""
     req = db.get("sales_requests", request_id)
     if not req:
-        return None
+        return None, "Sales request not found."
+    if decision not in ("approve", "reject"):
+        return None, "Choose approve or reject."
+    if req.get("status") != "Pending Approval":
+        # Approving a fulfilled one again would release its goods twice.
+        return None, "Sales request #%d is already %s." % (request_id, (req.get("status") or "decided").lower())
     status = "Approved" if decision == "approve" else "Rejected"
     req = db.update("sales_requests", request_id, {
         "status": status,
@@ -881,9 +1734,10 @@ def decide_sales_request(request_id, decision, remarks, decider_id=None):
         notify_role("production_head",
                     "Sales request #%d approved — ready to fulfil." % request_id,
                     link="/sales/")
-    return req
+    return req, None
 
 
+@db.atomic
 def fulfil_sales_request(request_id, user_id=None):
     req = db.get("sales_requests", request_id)
     if not req:
@@ -906,9 +1760,11 @@ def fulfil_sales_request(request_id, user_id=None):
 
 
 # --- Customer sales orders (invoice / payment / delivery / return) ---------
+@db.atomic
 def create_sales_order(customer_id, lines, discount=0.0, remarks="", user_id=None):
-    """lines: list of {product_id, qty, unit_price}.  Creates a Pending order
-    (no stock movement until confirmed)."""
+    """lines: list of {product_id, qty, unit_price}; a blank price is the
+    product's own.  Creates a Pending order (no stock movement until
+    confirmed)."""
     customer = db.get("customers", customer_id)
     if not customer:
         return None, "Customer not found."
@@ -917,13 +1773,21 @@ def create_sales_order(customer_id, lines, discount=0.0, remarks="", user_id=Non
     for line in lines:
         product = db.get("products", line.get("product_id"))
         if not product:
-            continue
-        qty = _to_float(line.get("qty"))
-        if qty <= 0:
-            continue
-        price = _to_float(line.get("unit_price"), _to_float(product.get("price")))
-        line_total = qty * price
-        subtotal += line_total
+            return None, "Choose the product for every line."
+        qty, err = whole_qty(line.get("qty"), product.get("name"))
+        if err:
+            return None, err
+        if not_sold_anymore(product):
+            return None, not_sold_anymore(product)
+        typed = line.get("unit_price")
+        blank = typed is None or str(typed).strip() == ""
+        price = _to_float(product.get("price") if blank else typed, None)
+        if price is None or price < 0:
+            return None, "%s: enter the price as a number, 0 or more." % product.get("name")
+        line_total = centavos(qty * price)
+        if too_large(price, line_total):
+            return None, too_large(price, line_total)
+        subtotal = round(subtotal + line_total, 2)
         items.append({
             "product_id": product["id"],
             "name": product.get("name"),
@@ -933,8 +1797,12 @@ def create_sales_order(customer_id, lines, discount=0.0, remarks="", user_id=Non
         })
     if not items:
         return None, "Add at least one product line."
-    discount = _to_float(discount)
-    total = max(0.0, subtotal - discount)
+    discount = _to_float(discount or 0, -1.0)
+    if discount < 0:
+        return None, "Enter the discount as an amount, 0 or more."
+    if discount > subtotal + 0.005:
+        return None, "The discount (%s) is more than the order (%s)." % (fmt_peso(discount), fmt_peso(subtotal))
+    total = round(max(0.0, subtotal - discount), 2)
     order = db.insert("sales_orders", {
         "customer_id": int(customer_id),
         "customer_name": customer.get("name"),
@@ -953,6 +1821,7 @@ def create_sales_order(customer_id, lines, discount=0.0, remarks="", user_id=Non
     return order, None
 
 
+@db.atomic
 def confirm_sales_order(order_id, user_id=None):
     """Deduct finished goods for every line and mark the order Confirmed."""
     order = db.get("sales_orders", order_id)
@@ -978,13 +1847,18 @@ def confirm_sales_order(order_id, user_id=None):
     return True, "Order #%d confirmed and stock released." % order_id
 
 
+@db.atomic
 def record_payment(order_id, amount, method="Cash", reference="", user_id=None):
     order = db.get("sales_orders", order_id)
     if not order:
         return False, "Order not found."
-    amount = _to_float(amount)
+    amount = round(_to_float(amount), 2)
     if amount <= 0:
         return False, "Payment amount must be positive."
+    owed = order_balance(order)
+    if amount > owed + 0.005:
+        return False, ("Order #%d is paid already: nothing is owed on it." % order_id if owed <= 0.005 else
+                       "Only %s is still owed on order #%d." % (fmt_peso(owed), order_id))
     db.insert("payments", {
         "sales_order_id": int(order_id),
         "amount": amount,
@@ -993,29 +1867,53 @@ def record_payment(order_id, amount, method="Cash", reference="", user_id=None):
         "paid_at": now_iso(),
         "recorded_by": user_id,
     })
-    paid = sum(_to_float(p.get("amount"))
-               for p in db.query("payments", sales_order_id=int(order_id)))
-    total = _to_float(order.get("total"))
-    if total <= 0 or paid >= total:
-        pstatus = "Paid"
-    elif paid > 0:
-        pstatus = "Partial"
-    else:
-        pstatus = "Unpaid"
+    # From the balance, which is rounded: 10.85 + 21.70 + 75.96 is a hair below 108.51.
+    pstatus = "Paid" if order_balance(order) <= 0.005 else "Partial"
     db.update("sales_orders", order_id, {"payment_status": pstatus})
     return True, "Payment of %.2f recorded (%s)." % (amount, pstatus)
 
 
 def order_paid_amount(order_id):
-    return sum(_to_float(p.get("amount"))
-               for p in db.query("payments", sales_order_id=int(order_id)))
+    return round(sum(_to_float(p.get("amount"))
+                     for p in db.query("payments", sales_order_id=int(order_id))), 2)
 
 
+# An order counts as a sale once it is confirmed.
+SOLD_ORDERS = ("Confirmed", "Delivered")
+
+
+def order_balance(order, paid=None):
+    """What is still owed on one order, never below zero: money paid on one
+    order doesn't settle another."""
+    paid = order_paid_amount(order["id"]) if paid is None else paid
+    return round(max(0.0, _to_float(order.get("total")) - paid), 2)
+
+
+def customer_sales():
+    """(outstanding, {customer id: total of the confirmed orders})."""
+    paid, spend, owed = {}, {}, 0.0
+    for p in db.read("payments"):
+        paid[p.get("sales_order_id")] = paid.get(p.get("sales_order_id"), 0.0) + _to_float(p.get("amount"))
+    for o in db.read("sales_orders"):
+        if o.get("status") in SOLD_ORDERS:
+            owed += order_balance(o, paid.get(o["id"], 0.0))
+            spend[o.get("customer_id")] = round(spend.get(o.get("customer_id"), 0.0) + _to_float(o.get("total")), 2)
+    return round(owed, 2), spend
+
+
+@db.atomic
 def create_delivery(order_id, scheduled_date="", driver="", address="",
                     user_id=None):
     order = db.get("sales_orders", order_id)
     if not order:
         return None, "Order not found."
+    if order.get("status") != "Confirmed":
+        return None, ("Confirm the order first: that takes its products out of stock."
+                      if order.get("status") == "Pending" else
+                      "Order #%d is %s: there is nothing to deliver." % (order_id, (order.get("status") or "").lower()))
+    scheduled_date, err = check_day(scheduled_date, "the delivery date")
+    if err:
+        return None, err
     delivery = db.insert("deliveries", {
         "sales_order_id": int(order_id),
         "customer_name": order.get("customer_name"),
@@ -1033,16 +1931,35 @@ def create_delivery(order_id, scheduled_date="", driver="", address="",
     return delivery, None
 
 
+@db.atomic
 def update_delivery(delivery_id, status=None, driver=None, scheduled_date=None,
-                    confirmed=None, notes=None):
+                    confirmed=None, notes=None, runs=None):
+    """Change a delivery.  ``runs``: ids of the packing runs it brought, when
+    the form asked.  Returns (delivery, error)."""
+    import packing_service                    # (it imports this module)
     delivery = db.get("deliveries", delivery_id)
     if not delivery:
-        return None
+        return None, "Delivery not found."
+    order = db.get("sales_orders", delivery.get("sales_order_id"))
     changes = {}
-    if status:
+    if status and status != delivery.get("status"):
+        if status not in DELIVERY_STATUSES:
+            return None, "Choose the status from the list."
+        if delivery.get("status") == "Delivered":
+            return None, "Delivery #%d was delivered: that can't be changed back." % delivery_id
+        if status == "Delivered" and order and order.get("status") == "Pending":
+            return None, "Order #%d is not confirmed yet, so nothing has left the stock. Confirm it first." % order["id"]
+        if delivery.get("status") == "Cancelled" and order and order.get("status") == "Delivered":
+            return None, "Order #%d is delivered: there is nothing to deliver." % order["id"]
         changes["status"] = status
         if status == "Delivered":
             changes["delivered_at"] = now_iso()
+            if order and runs is None:
+                changes["run_ids"] = packing_service.runs_brought(order, delivery_id)
+            elif order:
+                changes["run_ids"] = [r["id"] for r in packing_service.runs_to_arrive(order) if str(r["id"]) in runs]
+                if not changes["run_ids"]:
+                    return None, "Choose the packing runs that delivery #%d brought." % delivery_id
     if driver is not None:
         changes["driver"] = driver.strip()
     if scheduled_date is not None:
@@ -1052,33 +1969,37 @@ def update_delivery(delivery_id, status=None, driver=None, scheduled_date=None,
     if notes is not None:
         changes["notes"] = notes.strip()
     delivery = db.update("deliveries", delivery_id, changes)
-    if changes.get("status") == "Delivered":
-        order = db.get("sales_orders", delivery.get("sales_order_id"))
-        if order and order.get("status") == "Confirmed":
-            db.update("sales_orders", order["id"], {"status": "Delivered"})
-    return delivery
+    if order and changes.get("status") in ("Delivered", "Cancelled"):
+        packing_service.finish_order(order)
+    return delivery, None
 
 
-def process_return(order_id, product_id, qty, reason, user_id=None):
+@db.atomic
+def process_return(order_id, product_id, qty, reason, user_id=None, source=""):
+    """``source``: where the pieces were (packing_service.RETURN_SOURCES), blank
+    when the form didn't have to ask.  Returns (return, error)."""
+    import packing_service                    # (it imports this module)
     order = db.get("sales_orders", order_id)
     if not order:
         return None, "Order not found."
-    qty = _to_float(qty)
-    if qty <= 0:
-        return None, "Return quantity must be positive."
-    if order.get("status") not in ("Confirmed", "Delivered"):
+    if order.get("status") not in SOLD_ORDERS:
         return None, "Only confirmed/delivered orders can have returns."
-    line = next((it for it in order.get("items", [])
-                 if int(it.get("product_id")) == int(product_id)), None)
-    if not line:
+    lines = [it for it in order.get("items", []) if int(it.get("product_id")) == int(product_id)]
+    if not lines:
         return None, "That product is not on this order."
-    sold = _to_float(line.get("qty"))
+    qty, err = whole_qty(qty, lines[0].get("name"))
+    if err:
+        return None, err
+    sold = sum(_to_float(it.get("qty")) for it in lines)    # it may be on two lines
     already = sum(_to_float(r.get("qty"))
                   for r in db.query("returns", sales_order_id=int(order_id))
                   if int(r.get("product_id")) == int(product_id))
     if qty > sold - already:
         return None, ("Cannot return more than was sold (%g remaining)."
                       % (sold - already))
+    came, err = packing_service.take_back(order, int(product_id), qty, source)
+    if err:
+        return None, err
     product = db.get("products", product_id)
     ret = db.insert("returns", {
         "sales_order_id": int(order_id),
@@ -1089,9 +2010,13 @@ def process_return(order_id, product_id, qty, reason, user_id=None):
         "status": "Received",
         "created_at": now_iso(),
         "handled_by": user_id,
+        **came,
     })
-    adjust_stock("product", product_id, qty, "returned",
-                 reference_id=order_id, user_id=user_id)
+    if came["restocked_qty"] > 0:
+        adjust_stock("product", product_id, came["restocked_qty"], "returned",
+                     reference_id=order_id, user_id=user_id)
+    # They may have been all the order still waited for.
+    packing_service.finish_order(order)
     return ret, None
 
 
@@ -1441,6 +2366,7 @@ def supplier_approved(supplier):
     return bool(supplier and supplier.get("approved"))
 
 
+@db.atomic
 def set_supplier_approval(supplier_id, approved, user_id):
     """Put a supplier on (or take it off) the Approved Supplier List."""
     supplier = db.get("suppliers", supplier_id)
@@ -1453,6 +2379,7 @@ def set_supplier_approval(supplier_id, approved, user_id):
     }), None
 
 
+@db.atomic
 def create_receiving_batch(supplier_id, received_date, user_id,
                            delivery_ref="", remarks="", po_no="", po_id=None,
                            supplier_name="", received_time="", delivered_by="",
@@ -1513,12 +2440,36 @@ def create_receiving_batch(supplier_id, received_date, user_id,
     return batch
 
 
+def box_count(value, what="boxes"):
+    """How many boxes or containers were typed -> (number, error).  The form
+    takes 1 to 100 a line; another number is refused, never changed."""
+    if value in (None, ""):
+        return 1, None
+    number = _to_float(value, -1.0)
+    if number != int(number) or not 1 <= number <= 100:
+        return 0, "Enter how many %s came: a whole number from 1 to 100." % what
+    return int(number), None
+
+
+def _po_line_for(batch, material):
+    """The line of the delivery's purchase order an item added later fills:
+    the one with that item still to come, else the first with that item."""
+    import purchasing_service as pur
+    po = db.get("purchase_orders", batch.get("po_id")) if batch.get("po_id") else None
+    lines = [l for l in pur.lines_to_receive(po) if l.get("material_id") == material["id"]] \
+        if po else []
+    open_lines = [l for l in lines if l["remaining"] > 0]
+    return (open_lines or lines or [{}])[0].get("line_no")
+
+
+@db.atomic
 def add_receiving_box(batch_id, material_id, declared_qty, user_id,
                       location="Receiving Area", count=1, lot_no="",
                       expiry_date="", packaging_condition="",
                       temperature_c=None, po_line_no=None):
     """Add ``count`` boxes of one item to a delivery, each with a QR code.
-    ``po_line_no`` ties them to a line of the delivery's purchase order."""
+    ``po_line_no`` ties them to a line of the delivery's purchase order; left
+    out, a box added later joins the line that ordered its item."""
     batch = db.get("receiving_batches", batch_id)
     if not batch:
         return [], "Delivery not found."
@@ -1527,13 +2478,18 @@ def add_receiving_box(batch_id, material_id, declared_qty, user_id,
     material = db.get("raw_materials", material_id)
     if not material:
         return [], "Choose the item that arrived."
+    if not is_purchasable(material):
+        return [], "%s is made in the plant, so it can't come with a delivery." % material.get("name")
     declared = _to_float(declared_qty)
     if declared <= 0:
         return [], "The quantity per box must be greater than zero."
-    try:
-        count = max(1, min(int(count), 100))
-    except (TypeError, ValueError):
-        count = 1
+    count, problem = box_count(count)
+    expiry_date, bad_day = check_day(expiry_date, "the expiry date")
+    problem = problem or bad_day or too_large(declared)
+    if problem:
+        return [], problem
+    if po_line_no is None:
+        po_line_no = _po_line_for(batch, material)
     temp = None
     if temperature_c not in (None, ""):
         temp = _to_float(temperature_c, None)
@@ -1557,11 +2513,12 @@ def add_receiving_box(batch_id, material_id, declared_qty, user_id,
             "unit": material.get("unit"),
             "po_id": batch.get("po_id") if po_line_no else None,
             "po_line_no": po_line_no,
+            "counted_by_box": True,
             "track_mode": material.get("track_mode") or "weight",
             "declared_qty": declared,
             "lot_no": batch_no,               # our batch no. (made by the system)
             "supplier_lot": supplier_lot,     # the supplier's own lot no., if given
-            "expiry_date": (expiry_date or "").strip(),
+            "expiry_date": expiry_date,
             "mfg_date": "",
             "packaging_condition": (packaging_condition or "").strip(),
             "temperature_c": temp,
@@ -1609,24 +2566,66 @@ def _line_total(line):
             * max(1, int(_to_float(line.get("boxes"), 1))))
 
 
-def _po_discrepancies(po, clean):
-    """SOP 5.3: shortages, overages and items not on the PO, written on the
-    MRR when the delivery is recorded."""
+def _on_po_line(material, line, po_line):
+    """What one line of the receive form counts for on its PO line, in the
+    unit ordered: boxes, containers, or the weight."""
+    unit, boxes = po_line.get("unit"), int(_to_float(line.get("boxes"), 1)) or 1
+    if is_honey_material(material, po_line):
+        return boxes * honey_po_qty({"net_weight_kg": line.get("qty_per_box")}, unit)
+    return po_goods_qty(_line_total(line), (material or {}).get("unit") or unit, unit, boxes)
+
+
+def _match_extras(po, clean):
+    """An item added by hand that is on the purchase order after all fills the
+    line that ordered it (see _po_line_for), after the lines sent with their
+    number: the PO, the boxes and the MRR then say the same."""
     import purchasing_service as pur
-    got, extra = {}, []
+    left = {l["line_no"]: l["remaining"] for l in pur.lines_to_receive(po)}
     for material, line, po_line in clean:
-        qty = _line_total(line)
         if po_line:
-            got[po_line["line_no"]] = got.get(po_line["line_no"], 0.0) + qty
-        else:
-            extra.append("%s %s" % (material.get("name"),
-                                    fmt_qty(qty, material.get("unit") or "")))
-    notes = []
-    for l in pur.lines_to_receive(po):
-        if l["remaining"] <= 0:
+            left[po_line["line_no"]] -= _on_po_line(material, line, po_line)
+    out = []
+    for material, line, po_line in clean:
+        if not po_line and material:
+            same = [it for it in po.get("items") or [] if it.get("material_id") == material["id"]]
+            po_line = next((it for it in same if left[it["line_no"]] > 1e-9), same[0] if same else None)
+            if po_line:
+                left[po_line["line_no"]] -= _on_po_line(material, line, po_line)
+        out.append((material, line, po_line))
+    return out
+
+
+def _po_discrepancies(po, clean, before=None):
+    """SOP 5.3: shortages, overages and items not on the PO, written on the
+    MRR when the delivery is recorded (``before``: what other deliveries
+    brought before that one, for a delivery that gets more boxes later)."""
+    import purchasing_service as pur
+    got, stocked, extra = {}, {}, {}
+    for material, line, po_line in clean:
+        total = _line_total(line)
+        if not po_line:
+            key = (material.get("name"), material.get("unit") or "")
+            extra[key] = extra.get(key, 0.0) + total
             continue
+        no = po_line["line_no"]
+        got[no] = got.get(no, 0.0) + _on_po_line(material, line, po_line)
+        stocked[no] = stocked.get(no, 0.0) + total
+    notes = []
+    for l in pur.lines_to_receive(po, before):
         unit = l.get("unit") or ""
         qty = got.get(l["line_no"], 0.0)
+        if l["remaining"] <= 0:
+            if qty and l["unit_kind"] == "other" and not is_honey_material(None, l):
+                qty, unit = stocked[l["line_no"]], l["stock_unit"]
+            if qty:
+                notes.append("PO line %d %s: nothing more expected, %s received (over by %s)."
+                             % (l["line_no"], l.get("description"), fmt_qty(qty, unit), fmt_qty(qty, unit)))
+            continue
+        if qty and l["unit_kind"] == "other" and not is_honey_material(None, l):
+            notes.append("PO line %d %s: %s ordered, %s received (two units: compare them by hand)."
+                         % (l["line_no"], l.get("description"), fmt_qty(l["remaining"], unit),
+                            fmt_qty(stocked[l["line_no"]], l["stock_unit"])))
+            continue
         diff = round(qty - l["remaining"], 3)
         if not qty:
             notes.append("PO line %d %s: not in this delivery (%s still to come)."
@@ -1639,15 +2638,76 @@ def _po_discrepancies(po, clean):
                             "short" if diff < 0 else "over",
                             fmt_qty(abs(diff), unit)))
     if extra:
-        notes.append("Not on the PO: %s." % "; ".join(extra))
+        notes.append("Not on the PO: %s." % "; ".join(
+            "%s %s" % (name, fmt_qty(qty, unit)) for (name, unit), qty in extra.items()))
     return notes
 
 
-def _check_delivery(supplier_id, lines, po_id):
+def _short_box_note(box):
+    return "Box %s %s: %s declared, %s counted at inspection (short by %s)." % (
+        box.get("box_code"), box.get("material_name"),
+        fmt_qty(box.get("declared_qty"), box.get("unit") or ""),
+        fmt_qty(_to_float(box.get("declared_qty")) - _to_float(box.get("short_qty")),
+                box.get("unit") or ""),
+        fmt_qty(box.get("short_qty"), box.get("unit") or ""))
+
+
+def _rewrite_discrepancies(batch_id):
+    """The MRR's discrepancies again, after boxes were added to a delivery."""
+    batch = db.get("receiving_batches", batch_id)
+    po = db.get("purchase_orders", batch.get("po_id")) if batch.get("po_id") else None
+    if not po:
+        return
+    po_lines = {it["line_no"]: it for it in po.get("items") or []}
+    materials = {m["id"]: m for m in db.read("raw_materials")}
+    boxes = db.query("receiving_boxes", batch_id=batch["id"])
+    clean = [(materials.get(b.get("material_id")) or {"name": b.get("material_name"),
+                                                      "unit": b.get("unit")},
+              {"qty_per_box": b.get("declared_qty"), "boxes": 1}, po_lines.get(b.get("po_line_no")))
+             for b in boxes]
+    clean += [(materials.get(_honey_material_id()) or {"name": "Honey", "unit": "kg"},
+               {"qty_per_box": c.get("net_weight_kg"), "boxes": 1}, po_lines.get(c.get("po_line_no")))
+              for c in delivery_honey(batch["id"])]
+    db.update("receiving_batches", batch["id"], {
+        "discrepancies": _po_discrepancies(po, clean, before=batch["id"])
+        + [_short_box_note(b) for b in boxes if _to_float(b.get("short_qty")) > 0]})
+
+
+@db.atomic
+def add_missed_boxes(batch_id, material_id, declared_qty, user_id, **details):
+    """Boxes that were missed when the delivery was recorded: they count on
+    its purchase order, and its discrepancies are worked out again."""
+    batch = db.get("receiving_batches", batch_id) or {}
+    line_no = details.get("po_line_no")
+    if line_no is not None:
+        po = db.get("purchase_orders", batch.get("po_id")) if batch.get("po_id") else {}
+        line = next((it for it in (po or {}).get("items") or [] if it["line_no"] == line_no), None)
+        if not line or str(line.get("material_id")) != str(material_id):
+            return [], "That line of the purchase order is for another item."
+    boxes, err = add_receiving_box(batch_id, material_id, declared_qty, user_id, **details)
+    if err:
+        return boxes, err
+    _rewrite_discrepancies(batch_id)
+    return boxes, None
+
+
+def _check_delivery(supplier_id, lines, po_id, received_date="", po_no=""):
     """The receive form's checks.  Returns (po, clean lines, error); a clean
-    line is (material or None for a PO item not stocked yet, line, PO line)."""
+    line is (material or None for a PO item not stocked yet, line, PO line).
+    An open PO that is only typed (``po_no``) is refused: nothing on the
+    delivery would count on it."""
     import purchasing_service as pur
 
+    _, problem = check_day(received_date, "the date received", past=True)
+    if problem:
+        return None, None, problem
+    typed = " ".join(str(po_no or "").lower().split())
+    if typed and not po_id:
+        named = next((o["po_no"] for o in pur.open_pos_for_receiving()
+                      if " ".join(str(o["po_no"] or "").lower().split()) == typed), None)
+        if named:
+            return None, None, ("PO %s is open. Pick it from the list under \"PO no.\", so its items are "
+                                "filled in and count on the PO." % named)
     po, po_lines = None, {}
     if po_id:
         po = db.get("purchase_orders", po_id)
@@ -1682,21 +2742,32 @@ def _check_delivery(supplier_id, lines, po_id):
             if not material:
                 return None, None, "One of the items no longer exists."
             name = material.get("name")
+            if not is_purchasable(material):
+                return None, None, ("%s is made in the plant, so it can't come with a delivery." % name)
         if _to_float(line.get("qty_per_box")) <= 0:
             if is_honey_material(material, po_line):
                 return None, None, "Enter the net weight of each container of %s." % name
             return None, None, "Enter how much is in each box of %s." % name
+        honey = is_honey_material(material, po_line)
+        _, problem = box_count(line.get("boxes"), "containers" if honey else "boxes")
+        problem = problem or (_container_problem(line.get("qty_per_box")) if honey
+                              else too_large(line.get("qty_per_box")))
+        for key, label, past in (("expiry_date", "the expiry date", False),
+                                 ("harvest_date", "the harvest date", True)):
+            problem = problem or check_day(line.get(key), label, past=past)[1]
+        if problem:
+            return None, None, "%s: %s" % (name, problem)
         clean.append((material, line, po_line))
     if not clean:
         return None, None, "Add at least one item that arrived."
-    return po, clean, None
+    return po, _match_extras(po, clean) if po else clean, None
 
 
 def preview_delivery(user, supplier_id, received_date, lines, po_no="",
                      delivery_ref="", remarks="", po_id=None, **mrr):
     """The Material Receiving Report a delivery would make — nothing saved.
     Returns (batch, mrr lines, None) or (None, [], message)."""
-    po, clean, err = _check_delivery(supplier_id, lines, po_id)
+    po, clean, err = _check_delivery(supplier_id, lines, po_id, received_date, po_no)
     if err:
         return None, [], err
     batch = create_receiving_batch(
@@ -1706,19 +2777,39 @@ def preview_delivery(user, supplier_id, received_date, lines, po_no="",
         supplier_name=(po or {}).get("supplier_name") or "",
         discrepancies=_po_discrepancies(po, clean) if po else [], save=False, **mrr)
     out, po_seen = [], set()
+    # As on the saved MRR: the boxes first, then the honey, by the container
+    # and with its own reference.
+    honey = [c for c in clean if is_honey_material(c[0], c[2])]
+    clean = [c for c in clean if c not in honey]
     names = [(material or {}).get("name") or (po_line or {}).get("description")
              for material, line, po_line in clean]
-    batch_nos = planned_batch_numbers(names, received_date)
-    for (material, line, po_line), batch_no in zip(clean, batch_nos):
+    numbers = planned_batch_numbers(names, received_date)
+    stem, _, first = _next_ref("HNY", "honey_containers", field="batch_ref").rpartition("-")
+    numbers += ["%s-%04d" % (stem, int(first) + n) for n in range(len(honey))]
+    for n, ((material, line, po_line), batch_no) in enumerate(zip(clean + honey, numbers)):
         no = po_line["line_no"] if po_line else None
+        boxes = int(_to_float(line.get("boxes"), 1)) or 1
+        if n >= len(clean):
+            out.append({
+                "material_name": (material or {}).get("name") or "Honey", "containers": True,
+                "unit": HONEY_PURCHASE_UNIT, "po_line_no": no,
+                "po_unit": (po_line or {}).get("unit") or "",
+                "po_qty": _to_float(po_line.get("qty")) if po_line and no not in po_seen else None,
+                "lot_no": batch_no, "expiry_date": "", "boxes": boxes, "actual_qty": float(boxes),
+                "net_kg": round(_line_total(line), 3), "accepted_qty": 0.0, "hold_qty": 0.0,
+                "rejected_qty": 0.0, "status": "Pending inspection"})
+            if no:
+                po_seen.add(no)
+            continue
         out.append({
             "material_name": (material or {}).get("name") or (po_line or {}).get("description"),
             "unit": (material or {}).get("unit") or (po_line or {}).get("unit") or "",
+            "po_unit": (po_line or {}).get("unit") or "",
             "po_line_no": no,
             # The ordered quantity, once per PO line (as on the saved MRR).
             "po_qty": _to_float(po_line.get("qty")) if po_line and no not in po_seen else None,
             "lot_no": batch_no, "expiry_date": line.get("expiry_date") or "",
-            "boxes": max(1, int(_to_float(line.get("boxes"), 1))),
+            "boxes": boxes,
             "actual_qty": round(_line_total(line), 3), "accepted_qty": 0.0,
             "hold_qty": 0.0, "rejected_qty": 0.0,
             "status": "Pending inspection",
@@ -1728,13 +2819,15 @@ def preview_delivery(user, supplier_id, received_date, lines, po_no="",
     return batch, out, None
 
 
+@db.atomic
 def receive_delivery(user_id, supplier_id, received_date, lines, po_no="",
                      delivery_ref="", remarks="", po_id=None, **mrr):
     """Part 1 in one go: the delivery, its boxes, their QR codes, and a
     notification to the team that inspects them.
 
     lines: [{material_id, qty_per_box, boxes, lot_no, expiry_date,
-             packaging_condition, temperature_c, po_line_no}]
+             packaging_condition, temperature_c, po_line_no}] (honey also
+             harvest_location, tree_type)
     With ``po_id`` the delivery is received against that (approved) purchase
     order: lines carry the PO line they fill, and a PO line for an item not
     yet in stock may use material_id "new" to add it to the materials list.
@@ -1744,7 +2837,7 @@ def receive_delivery(user_id, supplier_id, received_date, lines, po_no="",
     Returns ``(batch, boxes, None)`` or ``(None, [], message)``."""
     import purchasing_service as pur
 
-    po, clean, err = _check_delivery(supplier_id, lines, po_id)
+    po, clean, err = _check_delivery(supplier_id, lines, po_id, received_date, po_no)
     if err:
         return None, [], err
 
@@ -1766,6 +2859,8 @@ def receive_delivery(user_id, supplier_id, received_date, lines, po_no="",
                 source="Supplier delivery" if batch.get("supplier_id") else "Own harvest",
                 received_date=batch.get("received_date") or today_iso(),
                 harvest_date=line.get("harvest_date") or "",
+                harvest_location=line.get("harvest_location") or "",
+                tree_type=line.get("tree_type") or "",
                 material_id=material["id"], receiving_batch_id=batch["id"],
                 po_id=po["id"] if po else None,
                 po_line_no=po_line["line_no"] if po_line else None)
@@ -1934,6 +3029,7 @@ def nc_types_for(box):
     return types
 
 
+@db.atomic
 def inspect_receiving_box(box_id, user_id, usable_qty, unusable_qty=0,
                           damaged_qty=0, unusable_reason="", damage_reason="",
                           cleaned=False, visual_inspection="", coa_check="",
@@ -1959,9 +3055,14 @@ def inspect_receiving_box(box_id, user_id, usable_qty, unusable_qty=0,
     if box_status(box) != BOX_AWAITING:
         return None, ("Box %s was already inspected (%s)."
                       % (box.get("box_code"), box_status(box)))
-    usable = _to_float(usable_qty)
-    unusable = _to_float(unusable_qty)
-    damaged = _to_float(damaged_qty)
+    amounts = []
+    for label, value in (("usable", usable_qty), ("can't be used", unusable_qty),
+                         ("damaged", damaged_qty)):
+        blank = str(value if value is not None else "").strip() == ""
+        amounts.append(0.0 if blank else _to_float(value, None))
+        if amounts[-1] is None:
+            return None, "Enter the quantity %s as a number." % label
+    usable, unusable, damaged = amounts
     if min(usable, unusable, damaged) < 0:
         return None, "Quantities cannot be negative."
     if usable + unusable + damaged <= 0:
@@ -1978,6 +3079,8 @@ def inspect_receiving_box(box_id, user_id, usable_qty, unusable_qty=0,
         return None, "Say what the damage is."
     if acceptance not in ACCEPTANCE:
         return None, "Choose Accepted, Rejected or Hold."
+    if acceptance == "Accepted" and usable <= 0:
+        return None, "Nothing in the box is usable, so it can't be Accepted. Reject it or put it on Hold."
     if acceptance in ("Rejected", "Hold") and not (nonconformity or "").strip():
         return None, "Describe the nonconformity behind this decision."
     nc_types = [t for t in (nc_types or []) if t in NC_TYPES]
@@ -2015,6 +3118,10 @@ def inspect_receiving_box(box_id, user_id, usable_qty, unusable_qty=0,
         return None, "The expiry date can't be before the manufacturing date."
     if mfg_date and mfg_date > today_iso():
         return None, "The manufacturing date can't be in the future."
+    expires = (expiry_date if expiry_date is not None else box.get("expiry_date") or "").strip()
+    if acceptance == "Accepted" and expires and expires < today_iso():
+        return None, ("It expired on %s, so it can't be Accepted. Reject it or put it on Hold."
+                      % fmt_date(expires))
 
     material = db.get("raw_materials", box.get("material_id"))
     if not material:
@@ -2030,6 +3137,8 @@ def inspect_receiving_box(box_id, user_id, usable_qty, unusable_qty=0,
         "unusable_reason": (unusable_reason or "").strip(),
         "damaged_qty": damaged,
         "damage_reason": (damage_reason or "").strip(),
+        # Declared by the supplier but not in the box.
+        "short_qty": round(max(0.0, declared - usable - unusable - damaged), 3),
         "cleaned": bool(cleaned),
         "visual_inspection": visual_inspection or "",
         "coa_check": coa_check or "",
@@ -2058,6 +3167,10 @@ def inspect_receiving_box(box_id, user_id, usable_qty, unusable_qty=0,
     })
     if status != BOX_HOLD:
         _post_box_decision(box, material, user_id)
+    if box["short_qty"] > 0:
+        batch = db.get("receiving_batches", box.get("batch_id")) or {}
+        db.update("receiving_batches", box.get("batch_id"), {
+            "discrepancies": list(batch.get("discrepancies") or []) + [_short_box_note(box)]})
     _refresh_batch_totals(box.get("batch_id"))
     _sync_purchase_order(box)
     ncr = None
@@ -2069,6 +3182,8 @@ def inspect_receiving_box(box_id, user_id, usable_qty, unusable_qty=0,
                % (box.get("box_code"), material.get("name"),
                   fmt_qty(usable, unit), fmt_qty(unusable, unit),
                   fmt_qty(damaged, unit), acceptance))
+    if box["short_qty"] > 0:
+        message += " %s short of what was declared." % fmt_qty(box["short_qty"], unit)
     if status == BOX_ACCEPTED:
         message += " Moved to the Storage Area."
     link = "/receiving/box/%d" % int(box_id)
@@ -2081,6 +3196,7 @@ def inspect_receiving_box(box_id, user_id, usable_qty, unusable_qty=0,
     return box, None
 
 
+@db.atomic
 def decide_held_box(box_id, decision, user_id, note="", accepted_qty=None):
     """Close a box that was put on Hold: Accepted or Rejected.  Called by the
     disposition of its Hold / Rejection Report.  ``accepted_qty`` (rework /
@@ -2107,6 +3223,8 @@ def decide_held_box(box_id, decision, user_id, note="", accepted_qty=None):
         "checked_at": now_iso(),
     }
     good = _to_float(box.get("good_qty"))
+    if decision == "Accepted" and good <= 0:
+        return None, "Nothing in the box is usable, so it can't be Accepted."
     if decision == "Accepted" and accepted_qty is not None:
         accepted = _to_float(accepted_qty)
         if accepted <= 0 or accepted > good + 1e-9:
@@ -2130,6 +3248,7 @@ def decide_held_box(box_id, decision, user_id, note="", accepted_qty=None):
     return box, None
 
 
+@db.atomic
 def move_receiving_box(box_id, stage, user_id=None, released_to=""):
     """Move an accepted box along the floor so its location is always known."""
     box = db.get("receiving_boxes", box_id)
@@ -2141,11 +3260,14 @@ def move_receiving_box(box_id, stage, user_id=None, released_to=""):
         return None, "Only an accepted box can be moved."
     # SOP section 6: FEFO (or FIFO when there is no expiry date) — the box
     # that should go first leaves the Storage Area first.
+    if stage in ("Production Area", "Consumed") and (box.get("expiry_date") or "9999-12-31") < today_iso():
+        return None, ("%s expired on %s, so it can't go to production. Take it out of stock on Supplies "
+                      "In / Out as Damaged / expired." % (box.get("box_code"), fmt_date(box["expiry_date"])))
     if stage in ("Production Area", "Consumed") and box_stage(box) == "Storage Area":
         first = fefo_first(box)
         if first:
             reason = ("it expires earlier (%s)" % first.get("expiry_date")
-                      if first.get("expiry_date") else "it was received earlier")
+                      if expires_earlier(first, box) else "it was received earlier")
             return None, "Use box %s first — %s." % (first.get("box_code"), reason)
     box = db.update("receiving_boxes", box_id, {
         "stage": stage,
@@ -2167,6 +3289,7 @@ def has_delivery_document(batch):
     return any((batch or {}).get(f) for f in DELIVERY_DOC_FILES)
 
 
+@db.atomic
 def close_receiving_batch(batch_id, user_id=None, checks=None,
                           verified_by_name="", qa_approved_by_name=""):
     """SOP 5.8: close the receipt after the Quick Control Check.
@@ -2225,6 +3348,7 @@ def mrr_lines(batch):
     po = db.get("purchase_orders", batch.get("po_id")) if batch.get("po_id") else None
     po_qty = {it["line_no"]: _to_float(it.get("qty"))
               for it in (po or {}).get("items") or []}
+    po_unit = {it["line_no"]: it.get("unit") or "" for it in (po or {}).get("items") or []}
     lines, index, po_seen = [], {}, set()
     boxes = sorted(db.query("receiving_boxes", batch_id=int(batch["id"])),
                    key=lambda b: b.get("seq") or 0)
@@ -2239,10 +3363,11 @@ def mrr_lines(batch):
                 "po_line_no": po_line,
                 # The ordered quantity is shown once per PO line.
                 "po_qty": po_qty.get(po_line) if po_line not in po_seen else None,
+                "po_unit": po_unit.get(po_line, ""),
                 "lot_no": b.get("lot_no") or "",
                 "expiry_date": b.get("expiry_date") or "",
                 "boxes": 0, "actual_qty": 0.0, "accepted_qty": 0.0,
-                "hold_qty": 0.0, "rejected_qty": 0.0, "awaiting": 0,
+                "hold_qty": 0.0, "rejected_qty": 0.0, "awaiting": 0, "held": 0,
             }
             if po_line:
                 po_seen.add(po_line)
@@ -2253,6 +3378,7 @@ def mrr_lines(batch):
         if status == BOX_ACCEPTED:
             line["accepted_qty"] += _to_float(b.get("good_qty"))
         elif status == BOX_HOLD:
+            line["held"] += 1           # also a box with nothing usable in it
             line["hold_qty"] += _to_float(b.get("good_qty"))
         elif status == BOX_REJECTED:
             line["rejected_qty"] += _to_float(b.get("declared_qty"))
@@ -2270,6 +3396,7 @@ def mrr_lines(batch):
                 "unit": HONEY_PURCHASE_UNIT,
                 "po_line_no": po_line,
                 "po_qty": po_qty.get(po_line) if po_line and po_line not in po_seen else None,
+                "po_unit": po_unit.get(po_line, ""),
                 "lot_no": c.get("batch_ref") or "", "expiry_date": "",
                 "boxes": 0, "actual_qty": 0.0, "accepted_qty": 0.0,
                 "hold_qty": 0.0, "rejected_qty": 0.0, "awaiting": 0, "containers": True,
@@ -2292,7 +3419,7 @@ def mrr_lines(batch):
         for k in ("actual_qty", "accepted_qty", "hold_qty", "rejected_qty"):
             line[k] = round(line[k], 3)
         line["status"] = ("Pending inspection" if line["awaiting"]
-                          else "Hold" if line["hold_qty"]
+                          else "Hold" if line.get("held")
                           else "Accepted" if line["accepted_qty"]
                           else "Rejected")
     return lines
@@ -2314,7 +3441,7 @@ def receiving_report_rows(date_from, date_to):
     def distinct(values):
         seen = []
         for v in values:
-            v = ("%g" % v) if isinstance(v, float) else str(v or "").strip()
+            v = ("%.10g" % v) if isinstance(v, float) else str(v or "").strip()
             if v and v not in seen:
                 seen.append(v)
         return "; ".join(seen)
@@ -2361,20 +3488,123 @@ def receiving_report_rows(date_from, date_to):
             "sampling": distinct(x["sampling_test"] for x in decided),
             "acceptance": (next(iter(statuses)) if len(statuses) == 1 else
                            ", ".join("%s ×%d" % kv for kv in statuses.items())),
-            "good_qty": round(sum(_to_float(x["good_qty"]) for x in decided), 3),
+            # Only an accepted box is in stock; the usable part of the others
+            # is on hold or was rejected.
+            "good_qty": round(sum(_to_float(x["good_qty"]) for x in decided
+                                  if x["status"] == BOX_ACCEPTED), 3),
+            "held_qty": round(sum(_to_float(x["good_qty"]) for x in decided
+                                  if x["status"] == BOX_HOLD), 3),
+            "rejected_qty": round(sum(_to_float(x["good_qty"]) for x in decided
+                                      if x["status"] == BOX_REJECTED), 3),
             "unusable_qty": round(sum(_to_float(x["unusable_qty"]) for x in decided), 3),
             "damaged_qty": round(sum(_to_float(x["damaged_qty"]) for x in decided), 3),
             "pending": len(items) - len(decided),
+            "short_qty": round(sum(_to_float(x["short_qty"]) for x in decided), 3),
             "remarks": distinct(v for x in decided for v in (
-                x["nonconformity"], x["unusable_reason"], x["damage_reason"])),
+                x["nonconformity"], x["unusable_reason"], x["damage_reason"],
+                "%s short of what was declared" % fmt_qty(x["short_qty"], x["unit"] or "")
+                if _to_float(x["short_qty"]) > 0 else "")),
             "action": distinct((x["action_taken"] or x["acceptance_status"] or "")
                                .split("\n")[0] for x in decided),
             "inspected_by": distinct(x["checked_by"] for x in decided
                                      if x["checked_at"]),
             "verified_by": distinct(x["verified_by_name"] for x in decided),
         })
+    out += _honey_report_rows(date_from, date_to, distinct)
     out.sort(key=lambda r: r["received_date"] or "")
     return out
+
+
+def _honey_report_rows(date_from, date_to, distinct):
+    """The honey of each delivery for the same report: one row per batch
+    reference, its containers added up."""
+    batches = {b["id"]: b for b in db.read("receiving_batches")
+               if date_from <= (b.get("received_date") or "") <= date_to}
+    groups = {}
+    for c in db.read("honey_containers"):
+        if c.get("receiving_batch_id") in batches:
+            groups.setdefault((c["receiving_batch_id"], c.get("batch_ref") or ""), []).append(c)
+    raw = db.get("raw_materials", _honey_material_id()) or {}
+    word = {"Pass": "ACCEPTED", "Failed": "REJECTED"}
+    out = []
+    for (batch_id, ref), cans in groups.items():
+        batch, statuses, listed = batches[batch_id], {}, []
+        for c in cans:
+            status, net = word.get(c.get("status"), "PENDING"), _to_float(c.get("net_weight_kg"))
+            statuses[status] = statuses.get(status, 0) + 1
+            listed.append({
+                "id": c["id"], "container": True, "box_code": c.get("container_code"),
+                "declared_qty": net, "unit": "kg", "status": status, "acceptance_status": status.capitalize(),
+                "good_qty": net if c.get("status") == "Pass" else 0.0,
+                "unusable_qty": net if c.get("status") == "Failed" else 0.0, "damaged_qty": 0.0,
+                "checked_by": user_name(c.get("qc_by")), "checked_at": fmt_dt(c.get("qc_at")),
+                "inspection_no": "", "ncr_no": ""})
+        checked = [c for c in cans if c.get("status") in QC_RESULTS]
+        out.append({
+            "batch_id": batch_id, "material_id": raw.get("id"), "lot_key": ref, "expiry_key": "",
+            "mrr_no": batch.get("ref_no"), "box_list": listed, "containers": True,
+            "received_date": batch.get("received_date"), "supplier_name": batch.get("supplier_name"),
+            "po_dr": " / ".join(p for p in (batch.get("po_no"), batch.get("delivery_ref")) if p),
+            "material_name": raw.get("name") or "Honey", "lot_no": ref,
+            "qty": round(sum(x["declared_qty"] for x in listed), 3), "unit": "kg",
+            "boxes": len(cans), "expiry_date": "", "packaging_condition": "",
+            "visual": distinct(c.get("appearance") for c in checked), "cleaned": False,
+            "temperature": "", "coa": "",
+            "sampling": distinct("Moisture %.10g%%" % _to_float(c.get("moisture_pct")) for c in checked),
+            "acceptance": (next(iter(statuses)) if len(statuses) == 1 else
+                           ", ".join("%s ×%d" % kv for kv in statuses.items())),
+            "good_qty": round(sum(x["good_qty"] for x in listed), 3),
+            "unusable_qty": round(sum(x["unusable_qty"] for x in listed), 3), "damaged_qty": 0.0,
+            "pending": len(cans) - len(checked),
+            "remarks": distinct(c.get("qc_notes") for c in checked),
+            "action": distinct(c.get("disposition") for c in checked),
+            "inspected_by": distinct(user_name(c.get("qc_by")) for c in checked), "verified_by": ""})
+    return out
+
+
+def by_unit(pairs):
+    """"12 kg · 120 pc" from (qty, unit) pairs: units are never added together."""
+    totals = {}
+    for qty, unit in pairs:
+        if _to_float(qty):
+            totals[unit or ""] = totals.get(unit or "", 0.0) + _to_float(qty)
+    return " · ".join(fmt_qty(round(q, 3), u) for u, q in totals.items()) or "0"
+
+
+def received_figures(boxes, honey=()):
+    """What the checked boxes brought, per unit: usable, and not usable (can't
+    be used, damaged, or a whole box that was rejected).  ``honey``: the
+    containers received with them."""
+    checked = [b for b in boxes if box_status(b) in (BOX_ACCEPTED, BOX_REJECTED)]
+    good, lost = [], []
+    for b in checked:
+        if box_status(b) == BOX_REJECTED:
+            lost.append((_to_float(b.get("declared_qty")) - _to_float(b.get("short_qty")), b.get("unit")))
+        else:
+            good.append((b.get("good_qty"), b.get("unit")))
+            lost.append((_to_float(b.get("unusable_qty")) + _to_float(b.get("damaged_qty")), b.get("unit")))
+    cans = [c for c in honey if c.get("status") in QC_RESULTS]
+    for c in cans:
+        (good if c["status"] == "Pass" else lost).append((c.get("net_weight_kg"), "kg"))
+    return {"checked": len(checked) + len(cans), "good": by_unit(good), "damaged": by_unit(lost),
+            "rejected": sum(1 for b in checked if box_status(b) == BOX_REJECTED)
+            + sum(1 for c in cans if c["status"] == "Failed")}
+
+
+def delivery_figures(batch_id):
+    """What came with a delivery and what of it can be used, per unit."""
+    boxes = db.query("receiving_boxes", batch_id=int(batch_id))
+    honey = delivery_honey(batch_id)
+    decided = [b for b in boxes if box_status(b) != BOX_AWAITING]
+    return {
+        "boxes": len(boxes), "containers": len(honey),
+        "good": by_unit([(b.get("good_qty"), b.get("unit")) for b in boxes if box_status(b) == BOX_ACCEPTED]
+                        + [(c.get("net_weight_kg"), "kg") for c in honey if c.get("status") == "Pass"]),
+        "unusable": by_unit((b.get("unusable_qty"), b.get("unit")) for b in decided),
+        "damaged": by_unit((b.get("damaged_qty"), b.get("unit")) for b in decided),
+        "short": by_unit((b.get("short_qty"), b.get("unit")) for b in decided),
+        "failed": by_unit((c.get("net_weight_kg"), "kg") for c in honey if c.get("status") == "Failed"),
+    }
 
 
 def unavailable_stock():
@@ -2397,28 +3627,41 @@ def unavailable_stock():
 def fefo_first(box):
     """The accepted box of the same item in the Storage Area that should be
     used before this one — earliest expiry first (FEFO), else earliest
-    received (FIFO).  None when this box is next in line."""
+    received (FIFO).  None when this box is next in line.  Expired boxes and
+    boxes whose batch is used up are never "next"."""
+    today = today_iso()
+    used_up = {_batch_key(r["material_id"], r["batch_no"])
+               for r in batch_rows(box.get("material_id")) if r["in_storage"] <= 0.0005}
     def order(b):
         return (b.get("expiry_date") or "9999-12-31", b.get("created_at") or "")
     earlier = [b for b in db.query("receiving_boxes",
                                    material_id=box.get("material_id"))
                if b["id"] != box["id"] and box_status(b) == BOX_ACCEPTED
+               and (b.get("expiry_date") or "9999-12-31") >= today
+               and _to_float(b.get("good_qty")) > 0
+               and _batch_key(b.get("material_id"), b.get("lot_no")) not in used_up
                and box_stage(b) == "Storage Area" and order(b) < order(box)]
     return min(earlier, key=order) if earlier else None
 
 
+def expires_earlier(first, box):
+    """Whether ``first`` (see fefo_first) goes before the box for its expiry
+    date, not because it was received earlier."""
+    return bool(first.get("expiry_date")) and first["expiry_date"] != box.get("expiry_date")
+
 
 # --- Batches & Expiry -------------------------------------------------------
 def _batch_status(row, today):
+    # Stock past its expiry says so, also when another box of the batch still
+    # waits for its inspection.
+    left = row["remaining"] > 0.0005
+    if left and row["expiry_date"] and row["expiry_date"] < today:
+        return "Expired", "badge-danger"
     if row["waiting"]:
         return "Waiting for inspection", "badge-warn"
-    if row["remaining"] <= 0.0005:
-        return "No stock left", "badge-muted"
-    if row["expiry_date"] and row["expiry_date"] < today:
-        return "Expired", "badge-danger"
-    if row["days_left"] is not None and row["days_left"] <= EXPIRING_SOON_DAYS:
+    if left and row["days_left"] is not None and row["days_left"] <= EXPIRING_SOON_DAYS:
         return "Expiring soon", "badge-warn"
-    return "In stock", "badge-ok"
+    return ("In stock", "badge-ok") if left else ("No stock left", "badge-muted")
 
 
 def _batch_key(material_id, batch_no):
@@ -2430,32 +3673,51 @@ def _batch_key(material_id, batch_no):
     return (mid, no) if no else None
 
 
-def _batch_usage():
+def in_unit(qty, unit, to_unit):
+    """A quantity written in ``unit``, in the unit an item is counted in now
+    (an item once counted in kilos may be counted in grams since)."""
+    if unit and to_unit and po_unit_kind(to_unit, unit) == "measure":
+        return convert_measure(qty, unit, to_unit)
+    return _to_float(qty)
+
+
+def _batch_usage(units):
     """(material_id, batch no.) -> [taken out, put back], from the records
-    that name a batch: Supplies OUT / IN and finished production batches
-    (each dispensing line's batch no.)."""
+    that name a batch: Supplies OUT / IN, what was released to and returned by
+    the packing teams, and finished production batches (each dispensing
+    line's batch no.); and what settle_batches took off a batch."""
     usage = {}
 
-    def add(key, out=0.0, back=0.0):
+    def add(key, out=0.0, back=0.0, unit=None):
         if key:
             u = usage.setdefault(key, [0.0, 0.0])
-            u[0] += out
-            u[1] += back
+            u[0] += in_unit(out, unit, units.get(key[0]))
+            u[1] += in_unit(back, unit, units.get(key[0]))
 
     for mv in db.read("stock_movements"):
         if mv.get("batch_new"):
             continue                    # it started the batch: not a use
         key = _batch_key(mv.get("material_id"), mv.get("batch_no"))
         if mv.get("direction") == "OUT":
-            add(key, out=_to_float(mv.get("qty")))
+            add(key, out=_to_float(mv.get("qty")), unit=mv.get("unit"))
         else:
-            add(key, back=_to_float(mv.get("qty")))
+            add(key, back=_to_float(mv.get("qty")), unit=mv.get("unit"))
+    for mv in db.read("packing_stock_moves"):
+        if mv.get("item_type") == "material" and mv.get("lot_no"):
+            key, qty = _batch_key(mv.get("item_id"), mv["lot_no"]), _to_float(mv.get("change_qty"))
+            if mv.get("kind") == "released":
+                add(key, out=qty)
+            elif mv.get("kind") == "returned":
+                add(key, back=-qty)
     for rec in db.read("batch_records"):
         if not rec.get("stock_posted"):
             continue
         for line in rec.get("dispensing") or []:
             add(_batch_key(line.get("material_id"), line.get("lot_no")),
-                out=_to_float(line.get("theoretical_qty")))
+                out=used_qty(line), unit=line.get("unit"))
+    for cut in db.read("batch_shortages"):
+        add(_batch_key(cut.get("material_id"), cut.get("batch_no")),
+            out=_to_float(cut.get("qty")), unit=cut.get("unit"))
     return usage
 
 
@@ -2465,6 +3727,7 @@ def _apply_batch_usage(row, usage, today):
     production area first, then storage.  Stock put back returns to storage."""
     out, back = usage or (0.0, 0.0)
     boxes_done = row["consumed"]
+    row["records"] = (boxes_done, out, back)
     used = max(0.0, min(max(boxes_done, out) - back, row["accepted_qty"]))
     store, prod = row["in_storage"], row["in_production"]
     extra = used - boxes_done
@@ -2477,20 +3740,191 @@ def _apply_batch_usage(row, usage, today):
     row["in_storage"], row["in_production"] = round(store, 3), round(prod, 3)
     row["consumed"] = round(used, 3)
     row["remaining"] = round(store + prod, 3)
-    row["days_left"] = ((date.fromisoformat(row["expiry_date"]) - date.fromisoformat(today)).days
-                        if row["expiry_date"] else None)
+    try:
+        row["days_left"] = (date.fromisoformat(row["expiry_date"]) - date.fromisoformat(today)).days
+    except ValueError:              # none, or an older record with a bad date
+        row["days_left"] = None
     row["status"], row["badge"] = _batch_status(row, today)
     return row
 
 
-def batch_rows(material_id=None):
+def _match_batches_to_stock(rows, materials, today):
+    """The batches of an item can't hold more than its stock.  What left the
+    stock without naming a batch (a count, a stock edit, a batch of products
+    whose dispensing sheet has no batch no.) came off the ones to use first.
+    settle_batches keeps this when the stock leaves; here it is a safety net."""
+    by_item = {}
+    for row in rows:
+        by_item.setdefault(row["material_id"], []).append(row)
+    for material_id, group in by_item.items():
+        stock = max(0.0, _to_float((materials.get(material_id) or {}).get("stock_qty")))
+        over = round(sum(r["remaining"] for r in group) - stock, 3)
+        for row in sorted(group, key=_fefo_key):
+            if over <= 0.0005:
+                break
+            take = min(over, row["remaining"])
+            if take <= 0:
+                continue
+            over = round(over - take, 3)
+            prod = min(row["in_production"], take)
+            row["in_production"] = round(row["in_production"] - prod, 3)
+            row["in_storage"] = round(max(0.0, row["in_storage"] - (take - prod)), 3)
+            row["consumed"] = round(row["consumed"] + take, 3)
+            row["remaining"] = round(row["remaining"] - take, 3)
+            row["status"], row["badge"] = _batch_status(row, today)
+
+
+@db.atomic
+def settle_batches(material_id=None, reference="", user_id=None):
+    """Stock left without a batch no.: write down which batches it came off
+    (the ones to use first), so that a later delivery doesn't change that.
+    Only what exceeds the stock that never had a batch no.  A batch named for
+    more than it held gave only what it held, also when more of it is accepted
+    later.  Without ``material_id``: every item, for stock that left before
+    this was kept."""
+    rows = batch_rows(material_id, matched=False)
+    before = [dict(r) for r in rows]
+    _match_batches_to_stock(rows, {m["id"]: m for m in db.read("raw_materials")}, today_iso())
+    for row, was in sorted(zip(rows, before), key=lambda pair: _fefo_key(pair[1])):
+        gone, (_, out, back) = was["remaining"] - row["remaining"], was["records"]
+        if gone > 0.0005 or out - back > was["accepted_qty"] + 0.0005:
+            _note_batch(was, max(gone, 0.0), reference, user_id)
+
+
+def _note_shortage(row, qty, reference, user_id, fix=False):
+    db.insert("batch_shortages", {
+        "material_id": int(row["material_id"]), "batch_no": row["batch_no"], "qty": round(qty, 6),
+        "unit": row["unit"], "reference": str(reference or ""), "user_id": user_id,
+        "created_at": now_iso(), "fix": fix})
+
+
+def _note_batch(row, qty, reference, user_id):
+    """``qty`` came off a batch without naming it (below zero: went back).
+    First its records are made to say what it really gave: boxes marked
+    Consumed may be ahead of them, or it was named for more than it held."""
+    done, out, back = row["records"]
+    fix = row["consumed"] + back - out
+    if abs(fix) > 0.0005:
+        _note_shortage(row, fix, reference, user_id, fix=True)
+        out += fix
+    if abs(qty) > 0.0005:
+        _note_shortage(row, qty, reference, user_id)
+    row["records"] = (done, out + qty, back)
+    row["consumed"], row["remaining"] = row["consumed"] + qty, row["remaining"] - qty
+
+
+def _batch_room(row):
+    """The most a count can put back: what left by the records, not what the
+    boxes marked Consumed took."""
+    done, out, _ = row["records"]
+    return max(0.0, min(out - done, row["consumed"]))
+
+
+def _count_trail(material_id, rows):
+    """([batch, qty] taken off without a batch named and still missing, [batch,
+    qty] put back by the counts since stock last came in), the newest last.
+    Batch None: stock with no batch no.  What one count took off and the next
+    put back is crossed out, and the other way round."""
+    taken, given, now = [], [], item_unit("material", material_id)
+    for cut in db.query("batch_shortages", material_id=int(material_id)):
+        key, qty = _batch_key(material_id, cut.get("batch_no")), in_unit(cut.get("qty"), cut.get("unit"), now)
+        if not qty:
+            given = []                  # stock came in (note_stock_in)
+        if not qty or cut.get("fix") or (key and key not in rows):
+            continue
+        undone, left = (given if qty > 0 else taken), abs(qty)
+        for entry in reversed(undone):
+            if entry[0] == key:
+                part = min(entry[1], left)
+                entry[1], left = entry[1] - part, left - part
+        undone[:] = [e for e in undone if e[1] > 0.0005]
+        (taken if qty > 0 else given).append([key, abs(qty)])
+    return taken, given
+
+
+def _rows_by_batch(material_id):
+    return {_batch_key(r["material_id"], r["batch_no"]): r for r in batch_rows(material_id, matched=False)}
+
+
+def _loose_row(material_id):
+    return {"material_id": material_id, "batch_no": "", "unit": item_unit("material", material_id)}
+
+
+def take_off_batches(material, qty, reference="", user_id=None):
+    """A count is about to take ``qty`` off.  First what the counts before it
+    put back, the newest first (a wrong count is corrected); then the stock
+    with no batch no.  settle_batches takes the rest off the batches.  Kept,
+    so that correcting this count brings back exactly what was there."""
+    rows, nowhere = _rows_by_batch(material["id"]), _loose_row(material["id"])
+    if not rows:
+        return
+    loose = _to_float(material.get("stock_qty")) - sum(r["remaining"] for r in rows.values())
+    for key, amount in reversed(_count_trail(material["id"], rows)[1]):
+        take = min(qty, amount, rows[key]["remaining"] if key else loose)
+        if take > 0.0005:
+            if key:
+                _note_batch(rows[key], take, reference, user_id)
+            else:
+                _note_shortage(nowhere, take, reference, user_id)
+                loose -= take
+            qty -= take
+    if min(qty, loose) > 0.0005:
+        _note_shortage(nowhere, min(qty, loose), reference, user_id)
+
+
+def put_back_in_batches(material_id, qty, reference="", user_id=None):
+    """A count found ``qty`` more: it goes back to where the last stock was
+    taken off (settle_batches, take_off_batches), the newest first.  The rest
+    is stock with no batch no."""
+    rows, nowhere = _rows_by_batch(material_id), _loose_row(material_id)
+    if not rows:
+        return
+    found = min(_to_float(qty), current_stock("material", material_id)
+                - sum(r["remaining"] for r in rows.values()))
+    for key, amount in reversed(_count_trail(material_id, rows)[0]):
+        back = min(found, amount, _batch_room(rows[key]) if key else amount)
+        if back > 0.0005:
+            if key:
+                _note_batch(rows[key], -back, reference, user_id)
+            else:
+                _note_shortage(nowhere, -back, reference, user_id)
+            found -= back
+    if found > 0.0005:
+        _note_shortage(nowhere, -found, reference, user_id)
+
+
+def note_stock_in(material_id, reference="", user_id=None):
+    """Stock came in, not by a count: what the counts put back stands from now
+    on, and what was returned to a batch by name is not missing from it any
+    more.  More returned than the batch had given is stock with no batch no.:
+    it must not hide what leaves the batch later."""
+    rows = _rows_by_batch(material_id)
+    for row in rows.values():
+        done, out, back = row["records"]
+        if back > max(done, out) + 0.0005:
+            _note_batch(row, 0.0, reference, user_id)
+    taken, given = _count_trail(material_id, rows)
+    for key in {k for k, _ in taken if k}:
+        extra = sum(q for k, q in taken if k == key) - _batch_room(rows[key])
+        if extra > 0.0005:
+            # Crossed out, while what the batch gave stays the same.
+            _note_shortage(rows[key], -extra, reference, user_id)
+            _note_shortage(rows[key], extra, reference, user_id, fix=True)
+            given = True
+    if given:
+        _note_shortage(_loose_row(material_id), 0.0, reference, user_id)
+
+
+def batch_rows(material_id=None, matched=True):
     """One row per batch no.: what was received and accepted, what is left
     in storage / the production area, and its expiry — newest first.
     Batches come from receiving (the boxes) and from stock taken in by hand
-    on Supplies In / Out."""
+    on Supplies In / Out.  ``matched=False``: from the records alone, also
+    when they add up to more than the stock."""
     today = today_iso()
     deliveries = {b["id"]: b for b in db.read("receiving_batches")}
-    usage = _batch_usage()
+    materials = {m["id"]: m for m in db.read("raw_materials")}
+    usage = _batch_usage({mid: m.get("unit") for mid, m in materials.items()})
     if material_id is not None:
         material_id = int(material_id)
     groups = {}
@@ -2505,21 +3939,23 @@ def batch_rows(material_id=None):
         delivery = deliveries.get(first.get("batch_id")) or {}
         status_of = [box_status(b) for b in boxes]
         accepted = [b for b, s in zip(boxes, status_of) if s == BOX_ACCEPTED]
+        unit = (materials.get(key[0]) or {}).get("unit") or first.get("unit") or ""
+
         def qty(where):
-            return round(sum(_to_float(b.get("good_qty")) for b in accepted
+            return round(sum(in_unit(b.get("good_qty"), b.get("unit"), unit) for b in accepted
                              if box_stage(b) in where), 3)
         expiries = sorted(b["expiry_date"] for b in boxes if b.get("expiry_date"))
         mfgs = sorted(b["mfg_date"] for b in boxes if b.get("mfg_date"))
         row = {
             "batch_no": first["lot_no"], "material_id": first.get("material_id"),
-            "material_name": first.get("material_name"), "unit": first.get("unit") or "",
+            "material_name": first.get("material_name"), "unit": unit,
             "supplier_lot": first.get("supplier_lot") or "", "source": "Receiving",
             "delivery_id": first.get("batch_id"), "delivery_ref": delivery.get("ref_no") or "",
             "supplier_name": delivery.get("supplier_name") or "",
-            "received_date": delivery.get("received_date") or (first.get("created_at") or "")[:10],
+            "received_date": delivery.get("received_date") or local_day(first.get("created_at")),
             "boxes": len(boxes),
-            "received_qty": round(sum(_to_float(b.get("declared_qty")) for b in boxes), 3),
-            "accepted_qty": round(sum(_to_float(b.get("good_qty")) for b in accepted), 3),
+            "received_qty": round(sum(in_unit(b.get("declared_qty"), b.get("unit"), unit) for b in boxes), 3),
+            "accepted_qty": round(sum(in_unit(b.get("good_qty"), b.get("unit"), unit) for b in accepted), 3),
             # An accepted box not yet moved on counts as in storage.
             "in_storage": qty(("Receiving Area", "Storage Area", None, "")),
             "in_production": qty(("Production Area",)),
@@ -2535,19 +3971,22 @@ def batch_rows(material_id=None):
         key = _batch_key(mv.get("material_id"), mv.get("batch_no"))
         if not key or (material_id is not None and key[0] != material_id):
             continue
-        qty_in = round(_to_float(mv.get("qty")), 3)
+        unit = (materials.get(key[0]) or {}).get("unit") or mv.get("unit") or ""
+        qty_in = round(in_unit(mv.get("qty"), mv.get("unit"), unit), 3)
         row = {
             "batch_no": mv["batch_no"], "material_id": mv.get("material_id"),
-            "material_name": mv.get("material_name"), "unit": mv.get("unit") or "",
+            "material_name": mv.get("material_name"), "unit": unit,
             "supplier_lot": "", "source": "Supplies IN",
             "delivery_id": None, "delivery_ref": mv.get("reference") or "SM-%d" % mv["id"],
             "supplier_name": mv.get("person") or "",
-            "received_date": (mv.get("moved_at") or "")[:10], "boxes": 0,
+            "received_date": local_day(mv.get("moved_at")), "boxes": 0,
             "received_qty": qty_in, "accepted_qty": qty_in,
             "in_storage": qty_in, "in_production": 0.0, "consumed": 0.0, "waiting": 0,
             "expiry_date": mv.get("expiry_date") or "", "mfg_date": "",
         }
         rows.append(_apply_batch_usage(row, usage.get(key), today))
+    if matched:
+        _match_batches_to_stock(rows, materials, today)
     rows.sort(key=lambda r: (r["received_date"], r["batch_no"]), reverse=True)
     return rows
 
@@ -2577,19 +4016,34 @@ def expiring_batches():
     return rows
 
 
+def usable_batches(material_id=None, expired=False):
+    """The batches production may use, the one to use first on top: stock
+    left, not expired, earliest expiry (FEFO), else the oldest received
+    (FIFO).  ``free`` is what is left less what batches in progress take.
+    ``expired``: the expired ones too."""
+    held = {}
+    for rec in db.read("batch_records"):
+        if rec.get("status") == "In Progress":
+            for line in rec.get("dispensing") or []:
+                key = _batch_key(line.get("material_id"), line.get("lot_no"))
+                if key:
+                    held[key] = held.get(key, 0.0) + _to_float(line.get("theoretical_qty"))
+    rows = [dict(r, free=round(r["remaining"] - held.get(_batch_key(r["material_id"], r["batch_no"]), 0.0), 3))
+            for r in batch_rows(material_id) if expired or r["status"] != "Expired"]
+    return sorted((r for r in rows if r["free"] > 0.0005), key=_fefo_key)
+
+
 def fefo_batch(material_id):
-    """The batch of an item to use first: stock left, earliest expiry (FEFO),
-    else the oldest received (FIFO).  None when nothing is in stock."""
-    rows = [r for r in batch_rows(material_id) if r["remaining"] > 0.0005]
-    if not rows:
-        return None
-    return min(rows, key=_fefo_key)
+    """The batch of an item to use first, or None when nothing usable is left."""
+    return next(iter(usable_batches(material_id)), None)
+
 
 # --- Nonconforming Material Hold / Rejection Report (AFP-WH-FRM-003) -------
 # Opened automatically for every box put on HOLD or REJECTED.  The receiving
 # area records the containment (tag, segregate, block, notify supplier); QA
 # or an authorized approver records the disposition, which is what finally
 # releases a held box to stock or rejects it; then the report is closed.
+@db.atomic
 def raise_ncr(box, user_id, nc_types=None, nc_other="", save=True):
     """Open the hold / rejection report for a box (one per box).  With
     ``save=False`` it is only built (for the inspection's preview)."""
@@ -2668,6 +4122,7 @@ def backfill_ncrs():
     return made
 
 
+@db.atomic
 def ncr_for_box(box_id):
     """The box's hold / rejection report, opening one for a box held or
     rejected before these reports existed."""
@@ -2680,6 +4135,7 @@ def ncr_for_box(box_id):
     return raise_ncr(box, box.get("checked_by"))
 
 
+@db.atomic
 def record_ncr_containment(ncr_id, user_id, actions, hold_location="",
                            qty_segregated=None, tag_no=""):
     """Section C — immediate containment, recorded by the receiving area."""
@@ -2700,6 +4156,9 @@ def record_ncr_containment(ncr_id, user_id, actions, hold_location="",
            else _to_float(ncr.get("qty_affected")))
     if qty < 0:
         return None, "The quantity segregated cannot be negative."
+    if qty > _to_float(ncr.get("qty_affected")) + 0.0005:
+        return None, ("Only %s is affected, so no more than that can be segregated."
+                      % fmt_qty(ncr.get("qty_affected"), ncr.get("unit") or ""))
     ncr = db.update("nonconformance_reports", ncr_id, {
         "containment": actions,
         "hold_location": hold_location.strip(),
@@ -2711,6 +4170,7 @@ def record_ncr_containment(ncr_id, user_id, actions, hold_location="",
     return ncr, None
 
 
+@db.atomic
 def decide_ncr(ncr_id, user_id, disposition, details="", justification="",
                supplier_response="", accepted_qty=None, qa_approved_by_name=""):
     """Section D — the QA / authorized disposition.  For a box on HOLD this is
@@ -2737,6 +4197,10 @@ def decide_ncr(ncr_id, user_id, disposition, details="", justification="",
     if status == BOX_REJECTED and releases:
         return None, ("A rejected box can't be released — choose return, "
                       "replace, credit / refund or dispose.")
+    expires = box.get("expiry_date") or ""
+    if status == BOX_HOLD and disposition == "release" and expires and expires < today_iso():
+        return None, ("It expired on %s: it no longer meets the requirements, so it can't simply be "
+                      "released." % fmt_date(expires))
     if status == BOX_HOLD:
         note = "%s: %s" % (ncr.get("report_no"), NC_DISPOSITION_LABELS[disposition])
         if (details or "").strip():
@@ -2744,7 +4208,8 @@ def decide_ncr(ncr_id, user_id, disposition, details="", justification="",
         box, err = decide_held_box(
             box["id"], "Accepted" if releases else "Rejected", user_id,
             note=note,
-            accepted_qty=accepted_qty if releases and accepted_qty not in (None, "")
+            # Only sorting splits a box: the others take all that is usable.
+            accepted_qty=accepted_qty if disposition == "rework" and accepted_qty not in (None, "")
             else None)
         if err:
             return None, err
@@ -2773,6 +4238,7 @@ def decide_ncr(ncr_id, user_id, disposition, details="", justification="",
     return ncr, None
 
 
+@db.atomic
 def close_ncr(ncr_id, user_id, verified_by_name, supplier_response=""):
     """Section E — closure, once the disposition is carried out."""
     ncr = db.get("nonconformance_reports", ncr_id)
@@ -2904,6 +4370,7 @@ def receiving_box_rows(batch_id=None, status=None, limit=None):
             "verified_by_name": b.get("verified_by_name"),
             "visual_description": b.get("visual_description") or "",
             "inspection_no": b.get("inspection_no") or "",
+            "short_qty": b.get("short_qty"),
             "checklist": b.get("checklist") or {},
             "photos": b.get("photos") or [],
             "test_parameter": b.get("test_parameter") or "",
@@ -2932,7 +4399,7 @@ def receiving_box_rows(batch_id=None, status=None, limit=None):
 
 # --- Damage ledger ---------------------------------------------------------
 def record_damage(source, reference, item_type, item_id, item_name, qty, unit,
-                  reason, stage="", user_id=None):
+                  reason, stage="", user_id=None, recorded_at=None):
     """One row per damage event, wherever in the flow it was spotted."""
     return db.insert("damage_records", {
         "source": source,
@@ -2945,19 +4412,21 @@ def record_damage(source, reference, item_type, item_id, item_name, qty, unit,
         "stage": stage,
         "reason": (reason or "").strip(),
         "recorded_by": user_id,
-        "recorded_at": now_iso(),
+        "recorded_at": recorded_at or now_iso(),
     })
 
 
 def damage_summary():
-    """Totals per item and per source for the reports page."""
+    """Totals per item, and per source {source: {unit: qty}} (kilos and
+    pieces are never added together)."""
     by_item, by_source = {}, {}
     for d in db.read("damage_records"):
         qty = _to_float(d.get("qty"))
         key = (d.get("item_name") or "-", d.get("unit") or "")
         by_item[key] = by_item.get(key, 0.0) + qty
         src = d.get("source") or "other"
-        by_source[src] = by_source.get(src, 0.0) + qty
+        units = by_source.setdefault(src, {})
+        units[d.get("unit") or ""] = units.get(d.get("unit") or "", 0.0) + qty
     rows = [{"name": k[0], "unit": k[1], "qty": round(v, 3)}
             for k, v in by_item.items()]
     rows.sort(key=lambda r: r["qty"], reverse=True)
@@ -2975,21 +4444,26 @@ def damage_summary():
 # Each container's honey is then allocated (in kg) to the products it went
 # into, so every kilo can be traced.
 
-# --- PLACEHOLDER product routing ------------------------------------------
-# The client will confirm which products each kind of honey goes into; until
-# then these are stand-ins taken from the product catalog.  Replace the two
-# lists below (nothing else needs to change).
+# --- Product routing ------------------------------------------------------
+# HONEY_PASS_PRODUCTS is what the "send honey to a product" form on a passed
+# container offers; a production batch may use passed honey in any product
+# whose recipe has it.  HONEY_FAIL_PRODUCTS are the products that may take
+# honey for processing, by hand and in a batch.
 HONEY_PASS_PRODUCTS = [
     "Pure Honey",
-    "RFH (Raw Forest Honey) with Comb",
 ]
 HONEY_FAIL_PRODUCTS = [
     "Honey Lemon Ginger Concentrate",
     "Honey Calamansi Concentrate",
     "Honey Infused Turmeric Ginger",
     "Honey Infused Ginger",
-    "Honey Vinegar",
 ]
+
+# What the inspection and container pages say about each result.
+HONEY_GOES = {
+    "Pass": "for selling, and for any product made with honey",
+    "Failed": "kept as honey for processing: " + ", ".join(HONEY_FAIL_PRODUCTS),
+}
 
 HONEY_TRACK = ["Received", "Quality checked", "Routed", "Used in products"]
 PROCESSING_HONEY = "Honey for Processing (QC failed)"
@@ -2999,14 +4473,31 @@ def honey_products_for(result):
     return HONEY_PASS_PRODUCTS if result == "Pass" else HONEY_FAIL_PRODUCTS
 
 
+# Honey that left a container without going into a product.
+HONEY_LOST = "Lost or spilled"
+
+
+def _container_problem(net_weight_kg):
+    """Why this can't be the net weight of one container, or None."""
+    net = _to_float(net_weight_kg)
+    if net <= 0:
+        return "Net weight must be greater than zero."
+    if net > 10000:
+        return "%s in one container can't be right. Check the net weight." % fmt_qty(net, "kg")
+    return None
+
+
+@db.atomic
 def create_honey_container(net_weight_kg, user_id, supplier_id=None,
                            source="Own harvest", harvest_date="",
                            received_date="", batch_ref="", gross_weight_kg=None,
                            tare_weight_kg=None, material_id=None,
-                           receiving_batch_id=None, po_id=None, po_line_no=None):
+                           receiving_batch_id=None, po_id=None, po_line_no=None,
+                           harvest_location="", tree_type=""):
     net = _to_float(net_weight_kg)
-    if net <= 0:
-        return None, "Net weight must be greater than zero."
+    problem = _container_problem(net)
+    if problem:
+        return None, problem
     supplier = db.get("suppliers", supplier_id) if supplier_id else None
     container = db.insert("honey_containers", {
         "container_code": "",
@@ -3016,6 +4507,8 @@ def create_honey_container(net_weight_kg, user_id, supplier_id=None,
         "supplier_id": int(supplier_id) if supplier_id else None,
         "supplier_name": supplier.get("name") if supplier else source,
         "harvest_date": harvest_date or "",
+        "harvest_location": _origin_text(harvest_location),
+        "tree_type": _origin_text(tree_type),
         "received_date": received_date or today_iso(),
         "gross_weight_kg": _to_float(gross_weight_kg) or None,
         "tare_weight_kg": _to_float(tare_weight_kg) or None,
@@ -3044,16 +4537,37 @@ def create_honey_container(net_weight_kg, user_id, supplier_id=None,
     return container, None
 
 
+def _origin_text(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:120]
+
+
+def honey_origins():
+    """(harvest locations, tree types) typed before, to suggest again."""
+    found = {"harvest_location": {}, "tree_type": {}}
+    for c in db.read("honey_containers"):
+        for key, seen in found.items():
+            text = (c.get(key) or "").strip()
+            if text:
+                seen.setdefault(text.lower(), text)
+    return tuple(sorted(found[k].values(), key=str.lower)
+                 for k in ("harvest_location", "tree_type"))
+
+
+@db.atomic
 def log_honey_containers(count, net_weight_kg, user_id, notify=True, **details):
     """Log ``count`` containers of the same weight in one go; one shared batch
     reference so they can be traced together.  Notifies production (unless
     a delivery sends its own notice)."""
-    try:
-        count = max(1, min(int(count), 50))
-    except (TypeError, ValueError):
-        count = 1
-    if _to_float(net_weight_kg) <= 0:
-        return [], "Net weight must be greater than zero."
+    count, problem = box_count(count, "containers")
+    problem = problem or _container_problem(net_weight_kg)
+    for key, label in (("received_date", "the date received"), ("harvest_date", "the harvest date")):
+        if details.get(key):
+            details[key], bad_day = check_day(details[key], label, past=True)
+            problem = problem or bad_day
+    if details.get("received_date") and (details.get("harvest_date") or "") > details["received_date"]:
+        problem = problem or "The harvest date can't be after the date received."
+    if problem:
+        return [], problem
     if not (details.get("batch_ref") or "").strip():
         details["batch_ref"] = _next_ref("HNY", "honey_containers",
                                          field="batch_ref")
@@ -3075,6 +4589,44 @@ def log_honey_containers(count, net_weight_kg, user_id, notify=True, **details):
     return created, None
 
 
+def log_honey_by_hand(form, user_id):
+    """The "Log honey containers" form: (containers, error)."""
+    source = form.get("source") or "Own harvest"
+    if source not in ("Own harvest", "Supplier delivery", "Contract beekeeper"):
+        return [], "Choose where the honey is from."
+    supplier = None
+    raw = (form.get("supplier_id") or "").strip()
+    if source != "Own harvest" and raw:
+        supplier = db.get("suppliers", raw) if raw.isdigit() else None
+        if not supplier:
+            return [], "Choose the supplier from the list."
+    if source == "Supplier delivery":
+        if not supplier:
+            return [], "Choose the supplier this honey came from."
+        if not supplier_approved(supplier):
+            return [], ("%s is not on the Approved Supplier List — an Admin must approve the supplier "
+                        "before its honey is received." % supplier.get("name"))
+    net, weights = _to_float(form.get("net_weight_kg")), []
+    for key, label in (("gross_weight_kg", "gross weight"), ("tare_weight_kg", "container (tare) weight")):
+        typed = str(form.get(key) or "").strip()
+        weights.append(_to_float(typed, -1.0) if typed else None)
+        if weights[-1] is not None and weights[-1] < 0:
+            return [], "Enter the %s as a number, zero or more." % label
+    gross, tare = weights
+    if gross is not None and tare is not None and abs(gross - tare - net) > 0.05:
+        return [], ("%s gross less %s container is %s, not %s net. Check the weights."
+                    % (fmt_qty(gross, "kg"), fmt_qty(tare, "kg"), fmt_qty(gross - tare, "kg"),
+                       fmt_qty(net, "kg")))
+    if gross is not None and gross < net - 0.05:
+        return [], "The gross weight can't be less than the net weight."
+    return log_honey_containers(
+        form.get("count") or 1, net, user_id, supplier_id=supplier["id"] if supplier else None,
+        source=source, harvest_date=form.get("harvest_date") or "",
+        harvest_location=form.get("harvest_location") or "", tree_type=form.get("tree_type") or "",
+        received_date=form.get("received_date") or today_iso(), batch_ref=form.get("batch_ref") or "",
+        gross_weight_kg=gross, tare_weight_kg=tare)
+
+
 def suggested_qc_result(moisture_pct, appearance):
     """The guide the checker sees before they confirm - never auto-applied."""
     moisture = _to_float(moisture_pct, -1)
@@ -3087,9 +4639,11 @@ def suggested_qc_result(moisture_pct, appearance):
     return "Pass"
 
 
+@db.atomic
 def record_honey_qc(container_id, result, moisture_pct, appearance, notes="",
-                    user_id=None):
-    """Apply the Pass/Failed decision and route the container accordingly."""
+                    user_id=None, harvest_location=None, tree_type=None):
+    """Apply the Pass/Failed decision and route the container accordingly.
+    The harvest location and tree type change only when they are given."""
     container = db.get("honey_containers", container_id)
     if not container:
         return None, "Container not found."
@@ -3106,7 +4660,10 @@ def record_honey_qc(container_id, result, moisture_pct, appearance, notes="",
         return None, "Select the appearance observed."
 
     disposition = DISPOSITION_PASS if result == "Pass" else DISPOSITION_FAIL
+    origin = {key: _origin_text(value) for key, value in (
+        ("harvest_location", harvest_location), ("tree_type", tree_type)) if value is not None}
     container = db.update("honey_containers", container_id, {
+        **origin,
         "status": result,
         "moisture_pct": moisture,
         "appearance": appearance,
@@ -3170,11 +4727,191 @@ def _processing_honey_id():
     })["id"]
 
 
+def honey_remaining(container):
+    """Kilos of a container not yet written off to a product."""
+    return _to_float(container.get("remaining_kg", container.get("net_weight_kg")))
+
+
+def honey_reserved(except_batch=None):
+    """{container id: kg} promised to batches still in progress.  Read from
+    the batches themselves, so a cancelled batch frees its honey at once."""
+    held = {}
+    for rec in db.read("batch_records"):
+        if rec.get("status") != "In Progress" or rec["id"] == except_batch:
+            continue
+        for pick in rec.get("honey") or []:
+            cid = pick.get("honey_container_id")
+            held[cid] = held.get(cid, 0.0) + _to_float(pick.get("kg"))
+    return held
+
+
+def honey_batched():
+    """{failed container id: kg} batches already used.  They take honey for
+    processing from its total stock without naming a container, so what the
+    stock lacks is counted off the containers received first."""
+    failed = [c for c in db.read("honey_containers") if c.get("status") == "Failed"]
+    material = db.query("raw_materials", name=PROCESSING_HONEY)
+    if not failed or not material:
+        return {}
+    lacking = sum(honey_remaining(c) for c in failed) - _to_float(material[0].get("stock_qty"))
+    used = {}
+    for c in sorted(failed, key=lambda c: (c.get("received_date") or "", c["id"])):
+        if lacking <= 0.0005:
+            break
+        used[c["id"]] = round(min(lacking, honey_remaining(c)), 3)
+        lacking -= used[c["id"]]
+    return used
+
+
+def honey_available(container, reserved=None, batched=None):
+    """What can still be taken from a container: left, minus what is reserved
+    (passed honey) or what batches already used (failed honey)."""
+    if container.get("status") == "Failed":
+        taken = honey_batched() if batched is None else batched
+    else:
+        taken = honey_reserved() if reserved is None else reserved
+    return round(max(0.0, honey_remaining(container) - taken.get(container["id"], 0.0)), 3)
+
+
+def batch_loose_honey(rec, raw_id=None):
+    """Kilos of Raw Honey a batch planned to take without naming a container.
+    A batch started before containers were chosen has all of its honey so."""
+    loose = rec.get("honey_unrecorded_kg")
+    if loose is None:
+        raw_id = raw_id or _honey_material_id()
+        loose = sum(_to_float(l.get("theoretical_qty")) for l in rec.get("dispensing") or []
+                    if raw_id and l.get("material_id") == raw_id) \
+            - sum(_to_float(p.get("kg")) for p in rec.get("honey") or [])
+    return round(max(0.0, _to_float(loose)), 3)
+
+
+def honey_unrecorded_kg(except_batch=None):
+    """Raw Honey in stock that is in no passed container (stock from before
+    containers were logged), less what batches in progress already count on."""
+    material = db.get("raw_materials", _honey_material_id())
+    in_containers = sum(honey_remaining(c) for c in db.read("honey_containers")
+                        if c.get("status") == "Pass")
+    held = sum(batch_loose_honey(r, (material or {}).get("id")) for r in db.read("batch_records")
+               if r.get("status") == "In Progress" and r["id"] != except_batch)
+    return round(max(0.0, _to_float((material or {}).get("stock_qty")) - in_containers - held), 3)
+
+
+def honey_floor():
+    """The Raw Honey the passed containers still hold, plus what batches in
+    progress take without naming a container: the stock can't go below it
+    except through a container's page or a batch."""
+    raw_id = _honey_material_id()
+    return round(sum(honey_remaining(c) for c in db.read("honey_containers") if c.get("status") == "Pass")
+                 + sum(batch_loose_honey(r, raw_id) for r in db.read("batch_records")
+                       if r.get("status") == "In Progress"), 3)
+
+
+def honey_floor_problem(material_id, new_qty):
+    """Why Raw Honey can't be lowered to ``new_qty``, or None (any other
+    material, or a stock that still covers its containers)."""
+    if material_id != _honey_material_id() or new_qty >= current_stock("material", material_id):
+        return None
+    floor = honey_floor()
+    if _to_float(new_qty) >= floor - 0.0005:
+        return None
+    return ("The checked honey containers and the batches in progress account for %s of the Raw Honey. "
+            "Take honey out on its container's page (Honey Inspection), so the container and the stock "
+            "stay the same." % fmt_qty(floor, "kg"))
+
+
+def moisture_reading(container):
+    """The reading that decides which containers may be mixed: 1 decimal."""
+    return round(_to_float(container.get("moisture_pct")), 1)
+
+
+def mergeable_honey():
+    """Passed containers with honey free, grouped by moisture reading:
+    [{"reading", "kg", "containers": [container + "available_kg"]}].  Only
+    containers of one group may go into the same batch."""
+    reserved = honey_reserved()
+    groups = {}
+    for c in db.read("honey_containers"):
+        free = honey_available(c, reserved) if c.get("status") == "Pass" else 0
+        if free > 0:
+            groups.setdefault(moisture_reading(c), []).append(dict(c, available_kg=free))
+    return [{"reading": reading, "kg": round(sum(c["available_kg"] for c in rows), 3),
+             "containers": sorted(rows, key=lambda c: (c.get("received_date") or "", c["id"]))}
+            for reading, rows in sorted(groups.items())]
+
+
+def check_honey_picks(picks):
+    """The containers and kilos chosen for a new batch: {container id: kg} ->
+    (batch_honey rows, error).  They must have passed, share one moisture
+    reading and still hold that much."""
+    reserved = honey_reserved()
+    rows, seen = [], set()
+    for cid, kg in (picks or {}).items():
+        kg = round(_to_float(kg, -1.0), 3)
+        if kg == 0:
+            continue
+        container = db.get("honey_containers", cid)
+        if not container:
+            return None, "Choose the honey containers from the list."
+        code = container.get("container_code")
+        if container["id"] in seen:         # "2" and "02" are one container
+            return None, "%s is listed twice. Enter its kilos once." % code
+        seen.add(container["id"])
+        if kg < 0:
+            return None, "Enter how many kilos to take from %s." % code
+        if container.get("status") != "Pass":
+            return None, "%s has not passed the honey inspection, so it can't go into this batch." % code
+        free = honey_available(container, reserved)
+        if kg > free + 1e-6:
+            return None, "Only %s is free in %s." % (fmt_qty(free, "kg"), code)
+        rows.append({"honey_container_id": container["id"], "kg": kg, "used_kg": None,
+                     "moisture_pct": container.get("moisture_pct"),
+                     "_reading": moisture_reading(container)})
+    readings = sorted({r.pop("_reading") for r in rows})
+    if len(readings) > 1:
+        return None, ("Only honey with the same moisture reading can be mixed. These containers "
+                      "read %s." % ", ".join("%.1f%%" % r for r in readings))
+    return rows, None
+
+
+def _write_allocation(container, product, kg, user_id, **batch):
+    allocations = list(container.get("allocations") or [])
+    allocations.append(dict({"product": product, "kg": kg, "allocated_by": user_id,
+                             "allocated_at": now_iso()}, **batch))
+    names = []
+    for a in allocations:
+        if a["product"] not in names:
+            names.append(a["product"])
+    return db.update("honey_containers", container["id"], {
+        "allocations": allocations,
+        "allocated_kg": round(sum(_to_float(a.get("kg")) for a in allocations), 3),
+        "remaining_kg": round(max(0.0, honey_remaining(container) - kg), 3),
+        "allocated_to": ", ".join(names),
+        "allocated_at": now_iso(),
+    })
+
+
+def allocate_batch_honey(container_id, kg, product, batch_id, batch_no, user_id=None):
+    """Write what a finished batch took from a container.  The batch already
+    checked the kilos and took the honey out of stock once, so any product
+    may be named here and no stock moves."""
+    container = db.get("honey_containers", container_id)
+    if not container or kg <= 0:
+        return None
+    return _write_allocation(container, product, kg, user_id,
+                             batch_record_id=batch_id, batch_no=batch_no)
+
+
 def allocate_honey_container(container_id, product, kg, user_id=None):
     """Record how many kg of a checked container went into which product.
 
     A PASS container can only go to PASS products and a FAILED container to
-    FAILED products.  Several allocations may be made until it is empty."""
+    FAILED products.  Several allocations may be made until it is empty, but
+    not of honey reserved for a batch in progress."""
+    with db._lock:              # what is free is checked and taken in one go
+        return _allocate_container(container_id, product, kg, user_id)
+
+
+def _allocate_container(container_id, product, kg, user_id):
     container = db.get("honey_containers", container_id)
     if not container:
         return None, "Container not found."
@@ -3182,41 +4919,42 @@ def allocate_honey_container(container_id, product, kg, user_id=None):
     if result not in QC_RESULTS:
         return None, "Run the quality check before using this container."
     product = (product or "").strip()
-    if product not in honey_products_for(result):
+    if product != HONEY_LOST and product not in honey_products_for(result):
         return None, ("Choose one of the products %s honey goes into."
                       % ("passed" if result == "Pass" else "failed"))
-    remaining = _to_float(container.get("remaining_kg",
-                                        container.get("net_weight_kg")))
-    amount = _to_float(kg)
+    free = honey_available(container)
+    amount = _to_float(kg)          # "nan" is not a weight
     if amount <= 0:
         return None, "Enter how many kg were used."
-    if amount > remaining + 1e-9:
-        return None, "Only %s kg is left in this container." % fmt_qty(remaining)
-
-    allocations = list(container.get("allocations") or [])
-    allocations.append({"product": product, "kg": amount,
-                        "allocated_by": user_id, "allocated_at": now_iso()})
-    used = round(sum(_to_float(a.get("kg")) for a in allocations), 3)
-    names = []
-    for a in allocations:
-        if a["product"] not in names:
-            names.append(a["product"])
-    return db.update("honey_containers", container_id, {
-        "allocations": allocations,
-        "allocated_kg": used,
-        "remaining_kg": round(max(0.0, remaining - amount), 3),
-        "allocated_to": ", ".join(names),
-        "allocated_at": now_iso(),
-    }), None
+    if amount > free + 1e-9:
+        held = round(honey_remaining(container) - free, 3)
+        why = "was already used by batches" if result == "Failed" else "is reserved for a batch in progress"
+        return None, "Only %s kg is left in this container%s." % (
+            fmt_qty(free), " (%s kg %s)" % (fmt_qty(held), why) if held > 0 else "")
+    # The honey leaves the stock with the container (a batch takes its own).
+    material = db.get("raw_materials", _honey_material_id() if result == "Pass" else _processing_honey_id())
+    stock = _to_float((material or {}).get("stock_qty"))
+    if amount > stock + 1e-6:
+        return None, ("Only %s of %s is in stock, so %s can't be taken out. Check what batches already "
+                      "used." % (fmt_qty(stock, "kg"), (material or {}).get("name") or "honey",
+                                 fmt_qty(amount, "kg")))
+    lost = product == HONEY_LOST
+    adjust_stock("material", material["id"], -amount, "honey_lost" if lost else "honey_out",
+                 reference_id=container.get("container_code"), user_id=user_id)
+    if lost:
+        record_damage("honey", container.get("container_code"), "material", material["id"],
+                      material.get("name"), amount, "kg", HONEY_LOST, stage="Honey container",
+                      user_id=user_id)
+    return _write_allocation(container, product, amount, user_id), None
 
 
 def honey_track(container):
     status = container.get("status")
-    remaining = _to_float(container.get("remaining_kg",
-                                        container.get("net_weight_kg")))
+    batched = honey_batched().get(container["id"], 0) if status == "Failed" else 0
+    remaining = honey_remaining(container) - batched
     if status not in QC_RESULTS:
         reached = 1
-    elif not container.get("allocations"):
+    elif not container.get("allocations") and not batched:
         reached = 2
     else:
         reached = 3 if remaining > 0 else 4
@@ -3233,6 +4971,7 @@ def honey_qr_text(container):
              container.get("batch_ref") or "",
              "Rcvd %s" % (container.get("received_date") or ""),
              container.get("supplier_name") or container.get("source") or "",
+             container.get("harvest_location") or "", container.get("tree_type") or "",
              "Amamio Farm Products - Honey"]
     return " | ".join(p for p in parts if p)
 
@@ -3247,9 +4986,9 @@ def honey_summary():
     passed = [c for c in containers if c.get("status") == "Pass"]
     failed = [c for c in containers if c.get("status") == "Failed"]
     checked = len(passed) + len(failed)
+    batched = honey_batched()
     to_allocate = [c for c in passed + failed
-                   if _to_float(c.get("remaining_kg",
-                                      c.get("net_weight_kg"))) > 0]
+                   if honey_remaining(c) - batched.get(c["id"], 0) > 0]
     return {
         "total": len(containers), "pending": len(pending),
         "passed": len(passed), "failed": len(failed),
@@ -3261,6 +5000,28 @@ def honey_summary():
             sum(_to_float(c.get("moisture_pct")) for c in passed + failed)
             / checked, 2) if checked else 0.0,
     }
+
+
+def honey_origin_report(field):
+    """Passed / failed kg by "harvest_location" or "tree_type", most first:
+    [{"label", "passed", "failed", "total", "pass_rate", "containers"}]."""
+    rows = {}
+    for c in db.read("honey_containers"):
+        if c.get("status") not in QC_RESULTS:
+            continue
+        label = (c.get(field) or "").strip()
+        row = rows.setdefault(label.lower(), {
+            "label": label or "Not recorded", "passed": 0.0, "failed": 0.0, "containers": 0})
+        row["passed" if c["status"] == "Pass" else "failed"] += _to_float(c.get("net_weight_kg"))
+        row["containers"] += 1
+    out = []
+    for row in rows.values():
+        total = row["passed"] + row["failed"]
+        out.append(dict(row, passed=round(row["passed"], 3), failed=round(row["failed"], 3),
+                        total=round(total, 3),
+                        pass_rate=round(100.0 * row["passed"] / total, 1) if total else 0.0))
+    # Honey with no origin written down goes last, whatever its size.
+    return sorted(out, key=lambda r: (r["label"] == "Not recorded", -r["total"], r["label"]))
 
 
 def honey_product_totals():
@@ -3284,9 +5045,9 @@ def honey_product_totals():
 # were DISBURSED (handed straight to the customer, VIP buyer, walk-in or an
 # internal requester) or DELIVERED TO THE LOGISTICS / COURIER (with the
 # courier name and tracking number).
-# A run that is NOT tied to an internal sales order releases finished-goods
-# stock when packed; a run tied to a sales order does not, because confirming
-# that order already moved the stock.
+# Teams, their stock, packing requests, and making, packing or cancelling a run
+# are in ``packing_service``.  Here: what a run's status means, sending it out,
+# its label and the totals per channel.
 
 DISPATCH_DISBURSED = "Disbursed"
 DISPATCH_COURIER = "Handed to Courier"
@@ -3311,141 +5072,6 @@ def is_dispatched(run):
     return packing_status(run) in (DISPATCH_DISBURSED, DISPATCH_COURIER)
 
 
-def create_packing_run(channel, packer_id, lines, user_id, pack_date="",
-                       order_ref="", sales_order_id=None, remarks="",
-                       courier="", tracking_no=""):
-    """lines: list of {product_id, qty, damaged_qty, notes}."""
-    if channel not in PACKING_CHANNELS:
-        return None, "Choose a packing channel."
-    packer = db.get("users", packer_id) if packer_id else None
-    items, total, damaged_total = [], 0.0, 0.0
-    for line in lines:
-        product = db.get("products", line.get("product_id"))
-        if not product:
-            continue
-        qty = _to_float(line.get("qty"))
-        if qty <= 0:
-            continue
-        dmg = _to_float(line.get("damaged_qty"))
-        if dmg < 0:
-            return None, "Damaged quantities cannot be negative."
-        total += qty
-        damaged_total += dmg
-        items.append({
-            "product_id": product["id"],
-            "name": product.get("name"),
-            "qty": qty,
-            "unit": product.get("unit"),
-            "damaged_qty": dmg,
-            "notes": (line.get("notes") or "").strip(),
-        })
-    if not items:
-        return None, "Add at least one product with the quantity packed."
-
-    run = db.insert("packing_runs", {
-        "run_code": "",
-        "channel": channel,
-        "packer_id": int(packer_id) if packer_id else None,
-        "packer_name": packer.get("name") if packer else "",
-        "pack_date": pack_date or today_iso(),
-        "order_ref": (order_ref or "").strip(),
-        "sales_order_id": int(sales_order_id) if sales_order_id else None,
-        "status": "In Progress",
-        "total_qty": total,
-        "damaged_qty": damaged_total,
-        "stock_released": False,
-        "dispatch_type": "",
-        "handed_to": "",
-        "handed_at": None,
-        "courier": (courier or "").strip(),
-        "tracking_no": (tracking_no or "").strip(),
-        "parcel_count": None,
-        "dispatch_notes": "",
-        "dispatched_by": None,
-        "remarks": (remarks or "").strip(),
-        "items": items,
-        "created_by": user_id,
-        "created_at": now_iso(),
-        "packed_at": None,
-    })
-    run = db.update("packing_runs", run["id"],
-                    {"run_code": packing_token(run["id"])})
-    return run, None
-
-
-def mark_packed(run_id, user_id=None):
-    """Confirm the run is packed; release finished goods when appropriate."""
-    run = db.get("packing_runs", run_id)
-    if not run:
-        return None, "Packing run not found."
-    if run.get("status") != "In Progress":
-        return None, "Only a run in progress can be marked packed."
-
-    linked_order = run.get("sales_order_id")
-    if not linked_order:
-        # Standalone run (platform / walk-in): check stock before releasing.
-        needed = {}
-        for item in run.get("items", []):
-            pid = item.get("product_id")
-            needed[pid] = needed.get(pid, 0.0) + _to_float(item.get("qty"))
-        for pid, qty in needed.items():
-            if qty > current_stock("product", pid):
-                product = db.get("products", pid)
-                return None, ("Not enough %s in stock to pack this run (%s on "
-                              "hand)." % (product.get("name") if product else pid,
-                                          fmt_qty(current_stock("product", pid))))
-        for pid, qty in needed.items():
-            adjust_stock("product", pid, -qty, "packed",
-                         reference_id=run.get("run_code"), user_id=user_id)
-
-    for item in run.get("items", []):
-        dmg = _to_float(item.get("damaged_qty"))
-        if dmg > 0:
-            record_damage("packing", run.get("run_code"), "product",
-                          item.get("product_id"), item.get("name"), dmg,
-                          item.get("unit"),
-                          item.get("notes") or "Damaged during packing",
-                          stage="Packing Area", user_id=user_id)
-
-    run = db.update("packing_runs", run_id, {
-        "status": "Packed",
-        "stock_released": not linked_order,
-        "packed_at": now_iso(),
-    })
-    return run, None
-
-
-def pack_now(channel, packer_id, lines, user_id, **details):
-    """Create a run and mark it packed in one step — the usual case on the
-    floor, where the record is made once the parcels are ready.
-
-    A product with no stock can't be packed (unless the run is for a sales
-    order, whose stock was already taken out when it was confirmed)."""
-    if not details.get("sales_order_id"):
-        needed = {}
-        for line in lines:
-            if line.get("product_id") and _to_float(line.get("qty")) > 0:
-                pid = int(line["product_id"])
-                needed[pid] = needed.get(pid, 0.0) + _to_float(line.get("qty"))
-        for pid, qty in needed.items():
-            product = db.get("products", pid)
-            on_hand = current_stock("product", pid)
-            if product and qty > on_hand:
-                return None, ("%s has %s in stock — it can't be packed%s."
-                              % (product.get("name"),
-                                 fmt_qty(on_hand, product.get("unit") or ""),
-                                 "" if on_hand <= 0
-                                 else " (you entered %s)" % fmt_qty(qty)))
-    run, err = create_packing_run(channel, packer_id, lines, user_id, **details)
-    if err:
-        return None, err
-    packed, err = mark_packed(run["id"], user_id=user_id)
-    if err:
-        # Keep the run so nothing typed is lost; it stays In Progress.
-        return run, err
-    return packed, None
-
-
 def dispatch_packing_run(run_id, dispatch_type, handed_to, user_id=None,
                          courier="", tracking_no="", parcel_count=None,
                          notes=""):
@@ -3466,9 +5092,11 @@ def dispatch_packing_run(run_id, dispatch_type, handed_to, user_id=None,
     count = None
     if parcel_count not in (None, ""):
         try:
-            count = max(0, int(parcel_count))
+            count = int(parcel_count)
         except (TypeError, ValueError):
             return None, "The number of parcels must be a whole number."
+        if count < 0 or too_large(count):
+            return None, "Enter the number of parcels as a whole number, 0 or more."
     run = db.update("packing_runs", run_id, {
         "status": dispatch_type,
         "dispatch_type": dispatch_type,
@@ -3484,38 +5112,13 @@ def dispatch_packing_run(run_id, dispatch_type, handed_to, user_id=None,
     where = ("disbursed to %s" % handed_to.strip()
              if dispatch_type == DISPATCH_DISBURSED
              else "handed to %s (%s)" % (courier.strip(), handed_to.strip()))
-    notify_team({"packing_head"},
+    # The Admin role can't open packing runs, so it isn't sent the link.
+    notify_team({"packing_head", "super_admin"},
                 "Packing run %s (%s, %s item(s)) %s."
                 % (run.get("run_code"), run.get("channel"),
                    fmt_qty(run.get("total_qty")), where),
-                link="/packing/%d" % int(run_id))
+                link="/packing/%d" % int(run_id), admins=False)
     return run, None
-
-
-def hand_over_packing_run(run_id, handed_to, courier="", tracking_no="",
-                          user_id=None):
-    """Older entry point: a hand-over is a delivery to the courier."""
-    return dispatch_packing_run(run_id, DISPATCH_COURIER, handed_to,
-                                user_id=user_id, courier=courier or "Other",
-                                tracking_no=tracking_no)
-
-
-def cancel_packing_run(run_id, user_id=None):
-    """Cancel a run, returning any stock it had already released."""
-    run = db.get("packing_runs", run_id)
-    if not run:
-        return None, "Packing run not found."
-    if is_dispatched(run):
-        return None, "A run that has left the packing area can't be cancelled."
-    if run.get("status") == "Cancelled":
-        return None, "This run is already cancelled."
-    if run.get("stock_released"):
-        for item in run.get("items", []):
-            adjust_stock("product", item.get("product_id"),
-                         _to_float(item.get("qty")), "returned",
-                         reference_id=run.get("run_code"), user_id=user_id)
-    return db.update("packing_runs", run_id,
-                     {"status": "Cancelled", "stock_released": False}), None
 
 
 def packing_track(run):
@@ -3540,40 +5143,50 @@ def packing_qr_text(run):
 
 
 def packing_summary(runs=None, date_from="", date_to=""):
-    """Packed / disbursed / with-courier totals, per channel and overall."""
+    """Packed / disbursed / with-courier totals, per channel and overall.
+    Damaged pieces of a run cancelled after it was packed still count: they
+    stay written off, as on the damage report.
+    The dates: packed and damaged by the day it was packed, disbursed and
+    courier by the day it was sent out.  Waiting is of any date."""
     runs = db.read("packing_runs") if runs is None else runs
+
+    def _between(day):
+        return (not date_from or day >= date_from) and (not date_to or day <= date_to)
+
+    sent = [r for r in runs if is_dispatched(r) and _between(
+        local_day(r["handed_at"]) if r.get("handed_at") else r.get("pack_date") or "")]
+    held = [r for r in runs if r.get("status") == "Packed"]
+    runs = [r for r in runs if _between(r.get("pack_date") or "")]
     live = [r for r in runs if r.get("status") != "Cancelled"]
-    if date_from:
-        live = [r for r in live if (r.get("pack_date") or "") >= date_from]
-    if date_to:
-        live = [r for r in live if (r.get("pack_date") or "") <= date_to]
+    lost = [r for r in runs if r.get("status") not in ("Cancelled", "In Progress")
+            or r.get("packed_at")]
 
     def _qty(rows):
         return round(sum(_to_float(r.get("total_qty")) for r in rows), 2)
 
-    def _split(rows):
+    def _split(rows, broken, out, waiting):
         packed = [r for r in rows if r.get("status") != "In Progress"]
-        disbursed = [r for r in rows if packing_status(r) == DISPATCH_DISBURSED]
-        courier = [r for r in rows if packing_status(r) == DISPATCH_COURIER]
-        waiting = [r for r in rows if r.get("status") == "Packed"]
+        disbursed = [r for r in out if packing_status(r) == DISPATCH_DISBURSED]
+        courier = [r for r in out if packing_status(r) == DISPATCH_COURIER]
         return {
             "runs": len(rows),
             "packed_qty": _qty(packed),
             "disbursed_qty": _qty(disbursed),
             "courier_qty": _qty(courier),
             "waiting_qty": _qty(waiting),
-            "damaged": round(sum(_to_float(r.get("damaged_qty")) for r in rows), 2),
+            "damaged": round(sum(_to_float(r.get("damaged_qty")) for r in broken), 2),
             "open": len([r for r in rows if r.get("status") == "In Progress"]),
             "waiting": len(waiting),
         }
 
     per_channel = []
     for channel in PACKING_CHANNELS:
-        row = _split([r for r in live if r.get("channel") == channel])
+        row = _split(*[[r for r in rows if r.get("channel") == channel]
+                       for rows in (live, lost, sent, held)])
         row["channel"] = channel
         row["qty"] = row["packed_qty"]
         per_channel.append(row)
-    overall = _split(live)
+    overall = _split(live, lost, sent, held)
     return {
         "per_channel": per_channel,
         "total_runs": len(live),
@@ -3586,28 +5199,6 @@ def packing_summary(runs=None, date_from="", date_to=""):
         "packed_runs": overall["waiting"],
         "damaged": overall["damaged"],
     }
-
-
-def packer_leaderboard(limit=10):
-    """Who packed how much - the client monitors packers per channel."""
-    totals = {}
-    for run in db.read("packing_runs"):
-        if run.get("status") == "Cancelled":
-            continue
-        key = (run.get("packer_id"), run.get("packer_name") or "-")
-        entry = totals.setdefault(key, {"name": key[1], "runs": 0, "qty": 0.0,
-                                        "channels": set()})
-        entry["runs"] += 1
-        entry["qty"] += _to_float(run.get("total_qty"))
-        entry["channels"].add(run.get("channel"))
-    rows = []
-    for entry in totals.values():
-        rows.append({"name": entry["name"], "runs": entry["runs"],
-                     "qty": round(entry["qty"], 2),
-                     "channels": ", ".join(sorted(c for c in entry["channels"]
-                                                  if c))})
-    rows.sort(key=lambda r: r["qty"], reverse=True)
-    return rows[:limit]
 
 
 def qr_payload(token):

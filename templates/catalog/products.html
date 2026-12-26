@@ -1,59 +1,73 @@
 {% extends "base.html" %}
-{% block title %}Product Catalog{% endblock %}
+{% from "_ct.html" import ct_topbar, ct_box, ct_row, ct_lead, ct_nothing with context %}
+{% block title %}Products &amp; Recipes{% endblock %}
 {% block content %}
 <div class="flex gap mb" style="justify-content: space-between; flex-wrap: wrap;">
-  <h1 class="page-title" style="margin: 0;">Product Catalog</h1>
-  <button class="btn btn-primary" type="button"
-          data-modal-open="productModal" data-mode="create">
-    + Add product
-  </button>
+  <h1 class="page-title" style="margin: 0;">Products &amp; Recipes</h1>
+  <div class="flex gap-sm wrap">
+    <a class="btn btn-ghost" href="{{ url_for('catalog.materials') }}">Materials and their costs</a>
+    <button class="btn btn-primary" type="button" data-modal-open="productModal" data-mode="create">+ Add product</button>
+  </div>
 </div>
 
-<div class="card">
-  <div class="card-title">Finished products</div>
-  {% if products %}
-  <div class="table-wrap">
-    <table class="table">
-      <thead>
-        <tr>
-          <th>ID</th><th>Name</th><th>SKU</th><th>Variant</th>
-          <th>Unit</th><th class="text-right">Stock</th>
-          <th>Recipe</th><th class="text-right">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for p in products %}
-        <tr>
-          <td>{{ p.id }}</td>
-          <td>{{ p.name }}</td>
-          <td>{{ p.sku or '—' }}</td>
-          <td>{{ p.variant or '—' }}</td>
-          <td>{{ p.unit or '—' }}</td>
-          <td class="text-right">{{ '%g'|format(p.stock_qty|float) }}</td>
-          <td>
-            {% set n = bom_counts.get(p.id, 0) %}
-            <a class="badge {{ 'badge-ok' if n else 'badge-muted' }}"
-               href="{{ url_for('catalog.product_bom', product_id=p.id) }}">
-              {{ n }} line{{ '' if n == 1 else 's' }}
-            </a>
-          </td>
-          <td class="text-right">
-            <button class="btn btn-ghost btn-sm" type="button"
-                    data-modal-open="productModal" data-mode="edit"
-                    data-id="{{ p.id }}" data-name="{{ p.name }}"
-                    data-sku="{{ p.sku or '' }}" data-variant="{{ p.variant or '' }}"
-                    data-unit="{{ p.unit or '' }}">Edit</button>
-            <a class="btn btn-ghost btn-sm"
-               href="{{ url_for('catalog.product_bom', product_id=p.id) }}">BOM</a>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% else %}
-  <p class="muted">No products yet. Add your first finished product to start.</p>
-  {% endif %}
+{% set head = ['Product', 'Size', 'In stock'] + (['Price'] if is_admin else []) + ['Recipe', ''] %}
+{% set cols = 'minmax(190px, 2.2fr) minmax(75px, .7fr) minmax(90px, .8fr) ' ~ ('minmax(95px, .8fr) ' if is_admin else '') ~ 'minmax(110px, .9fr) minmax(215px, auto)' %}
+{% macro price(p) %}{% if p.price and p.price|float > 0 %}₱{{ '{:,.2f}'.format(p.price|float) }}{% else %}<span class="muted">no price yet</span>{% endif %}{% endmacro %}
+
+<div data-ct="catalog-products">
+{{ ct_topbar(tabs=[
+     {'key': 'active', 'label': 'Made now', 'icon': 'box', 'tone': 'green', 'count': active|length},
+     {'key': 'archived', 'label': 'Archived', 'icon': 'folder', 'tone': 'done', 'count': archived|length}],
+   search="Search products…", filters=[('data-group', 'Group', groups)]) }}
+
+{% call ct_box('active', 'Products made now', 'Open a recipe to see or change what one batch takes.', 'green', 'box', active|length, head, cols,
+               empty='No product here matches.') %}
+  {% for p in active %}
+  {% call ct_row('active', search=p.name ~ ' ' ~ (p.sku or '') ~ ' ' ~ (p.family or ''), data={'group': p.product_group or 'Others'}) %}
+    {{ ct_lead('box', p.name, url_for('catalog.product_bom', product_id=p.id), code=p.sku or '') }}
+    <div role="cell">{{ p.variant or '—' }}</div>
+    <div role="cell" class="prt-num">{{ p.stock_qty|qty(p.unit) }}</div>
+    {% if is_admin %}<div role="cell" class="prt-num">{{ price(p) }}</div>{% endif %}
+    <div role="cell">{% if p.lines %}<span class="st-chip tone-green-soft">{{ p.lines }} material{{ '' if p.lines == 1 else 's' }}</span>{% else %}<span class="st-chip tone-amber">No recipe yet</span>{% endif %}</div>
+    <div role="cell" class="prt-cell-end" style="gap:6px">
+      <a class="btn btn-ghost btn-sm" href="{{ url_for('catalog.product_bom', product_id=p.id) }}">Recipe</a>
+      <button class="btn btn-ghost btn-sm" type="button" data-modal-open="productModal" data-mode="edit"
+              data-id="{{ p.id }}" data-name="{{ p.name }}" data-sku="{{ p.sku or '' }}" data-unit="{{ p.unit or '' }}"
+              data-size="{{ '%.10g'|format(p.size_qty|float) if p.size_qty else '' }}" data-size-unit="{{ p.size_unit or '' }}"
+              data-product-group="{{ p.product_group or '' }}" data-family="{{ p.family or '' }}"
+              {% if is_admin %}data-price="{{ '%.2f'|format(p.price|float) if p.price else '' }}"{% endif %}>Edit</button>
+      {% if is_admin %}
+      <form method="post" action="{{ url_for('catalog.archive', product_id=p.id) }}" style="display:inline"
+            data-confirm="Archive {{ p.name }}? It can't be produced any more. Its records stay, and stock left can still be sold.">
+        <button class="btn btn-ghost btn-sm" type="submit">Archive</button>
+      </form>
+      {% endif %}
+    </div>
+  {% endcall %}
+  {% endfor %}
+{% endcall %}
+
+{% call ct_box('archived', 'Archived products', 'No longer made. Their records stay, and stock left can still be sold, packed and counted.', 'done', 'folder', archived|length, head, cols,
+               empty='No product here matches.') %}
+  {% for p in archived %}
+  {% call ct_row('archived', search=p.name ~ ' ' ~ (p.sku or '') ~ ' ' ~ (p.family or ''), data={'group': p.product_group or 'Others'}) %}
+    {{ ct_lead('box', p.name, url_for('catalog.product_bom', product_id=p.id), code=p.sku or '') }}
+    <div role="cell">{{ p.variant or '—' }}</div>
+    <div role="cell" class="prt-num">{{ p.stock_qty|qty(p.unit) }}</div>
+    {% if is_admin %}<div role="cell" class="prt-num">{{ price(p) }}</div>{% endif %}
+    <div role="cell"><span class="st-chip tone-done">No longer made</span></div>
+    <div role="cell" class="prt-cell-end" style="gap:6px">
+      <a class="btn btn-ghost btn-sm" href="{{ url_for('catalog.product_bom', product_id=p.id) }}">Recipe</a>
+      {% if is_admin %}
+      <form method="post" action="{{ url_for('catalog.restore', product_id=p.id) }}" style="display:inline">
+        <button class="btn btn-ghost btn-sm" type="submit">Restore</button>
+      </form>
+      {% endif %}
+    </div>
+  {% endcall %}
+  {% endfor %}
+{% endcall %}
+{{ ct_nothing("Try other words — the tabs show how many each has.") }}
 </div>
 
 <!-- Add / edit product modal -->
@@ -61,33 +75,60 @@
   <div class="modal">
     <button class="modal-close" type="button" data-modal-close aria-label="Close">&times;</button>
     <div class="card-title" id="productModalTitle">Add product</div>
-    <form class="form" method="post" action="{{ url_for('catalog.index') }}">
+    <form class="form" method="post" action="{{ url_for('catalog.index') }}" id="productForm">
       <input type="hidden" name="id" id="p_id" value="">
       <div class="form-row">
-        <label class="form-label" for="p_name">Name</label>
-        <input id="p_name" name="name" type="text" required>
+        <label class="form-label" for="p_name">Name, with its size <span class="req">*</span></label>
+        <input id="p_name" name="name" type="text" required maxlength="120" placeholder="e.g. Pure Honey 750 mL">
+      </div>
+      <div class="grid grid-2">
+        <div class="form-row">
+          <label class="form-label" for="p_size">Size</label>
+          <div class="flex gap-sm">
+            <input id="p_size" name="size_qty" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 750" style="flex:1">
+            <select id="p_size_unit" name="size_unit" aria-label="Size unit" style="width:90px">
+              {% for u in size_units %}<option value="{{ u }}">{{ u }}</option>{% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="p_unit">Sold per</label>
+          <input id="p_unit" name="unit" type="text" maxlength="20" placeholder="jar, bottle, pouch" list="unitOptions">
+          <datalist id="unitOptions"><option>jar</option><option>bottle</option><option>gallon</option><option>pouch</option><option>pc</option></datalist>
+        </div>
+      </div>
+      <div class="grid grid-2">
+        <div class="form-row">
+          <label class="form-label" for="p_group">Product group</label>
+          <select id="p_group" name="product_group">
+            {% for g in groups %}<option value="{{ g }}">{{ g }}</option>{% endfor %}
+            {% if 'Others' not in groups %}<option value="Others">Others</option>{% endif %}
+          </select>
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="p_family">Family</label>
+          <input id="p_family" name="family" type="text" maxlength="120" placeholder="e.g. Pure Honey" list="familyOptions">
+          <datalist id="familyOptions">{% for f in families %}<option>{{ f }}</option>{% endfor %}</datalist>
+          <div class="form-hint">All sizes of one product share a family.</div>
+        </div>
       </div>
       <div class="grid grid-2">
         <div class="form-row">
           <label class="form-label" for="p_sku">SKU</label>
-          <input id="p_sku" name="sku" type="text">
+          <input id="p_sku" name="sku" type="text" maxlength="40" placeholder="e.g. PH-750">
         </div>
+        {% if is_admin %}
         <div class="form-row">
-          <label class="form-label" for="p_variant">Variant / size</label>
-          <input id="p_variant" name="variant" type="text" placeholder="e.g. 100 mL">
+          <label class="form-label" for="p_price">Selling price (₱)</label>
+          <input id="p_price" name="price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="No price yet">
+          <div class="form-hint">Used to estimate the income of a batch.</div>
         </div>
+        {% endif %}
       </div>
-      <div class="form-row">
-        <label class="form-label" for="p_unit">Unit</label>
-        <input id="p_unit" name="unit" type="text" placeholder="pc" value="pc">
-      </div>
-      <p class="muted" id="p_stock_note" style="display:none;">
-        Finished-goods stock is driven by production runs and sales — edit it there,
-        not here.
-      </p>
+      <p class="muted small" id="p_stock_note">Stock changes through production and sales, not here.</p>
       <div class="flex gap" style="justify-content: flex-end;">
         <button class="btn btn-ghost" type="button" data-modal-close>Cancel</button>
-        <button class="btn btn-primary" type="submit">Save product</button>
+        <button class="btn btn-primary" type="submit" id="p_submit">Save product</button>
       </div>
     </form>
   </div>
@@ -95,24 +136,27 @@
 
 <script>
 (function () {
+  var byId = function (id) { return document.getElementById(id); };
   document.addEventListener("click", function (e) {
     var btn = e.target.closest('[data-modal-open="productModal"]');
     if (!btn) return;
-    var mode = btn.getAttribute("data-mode");
-    var title = document.getElementById("productModalTitle");
-    var note = document.getElementById("p_stock_note");
-    document.getElementById("p_id").value = btn.getAttribute("data-id") || "";
-    document.getElementById("p_name").value = btn.getAttribute("data-name") || "";
-    document.getElementById("p_sku").value = btn.getAttribute("data-sku") || "";
-    document.getElementById("p_variant").value = btn.getAttribute("data-variant") || "";
-    document.getElementById("p_unit").value = btn.getAttribute("data-unit") || "pc";
-    if (mode === "edit") {
-      title.textContent = "Edit product";
-      note.style.display = "";
-    } else {
-      title.textContent = "Add product";
-      note.style.display = "none";
-    }
+    var edit = btn.getAttribute("data-mode") === "edit";
+    function set(id, attr, blank) { if (byId(id)) byId(id).value = btn.getAttribute(attr) || blank || ""; }
+    set("p_id", "data-id"); set("p_name", "data-name"); set("p_sku", "data-sku");
+    set("p_unit", "data-unit"); set("p_size", "data-size"); set("p_size_unit", "data-size-unit", "mL");
+    set("p_group", "data-product-group", byId("p_group").options[0].value);
+    set("p_family", "data-family"); set("p_price", "data-price");
+    byId("productModalTitle").textContent = edit ? "Edit product" : "Add product";
+    byId("p_submit").textContent = edit ? "Save product" : "Save and set the recipe";
+    byId("p_stock_note").style.display = edit ? "" : "none";
+  });
+  // After an error the dialog opens again with what was typed.
+  var typed = {{ form|tojson }};
+  if ("name" in typed) document.addEventListener("DOMContentLoaded", function () {
+    var openers = Array.prototype.slice.call(document.querySelectorAll('[data-modal-open="productModal"]'));
+    (openers.filter(function (b) { return (b.getAttribute("data-id") || "") === (typed.id || ""); })[0] || openers[0]).click();
+    var form = byId("productForm");
+    Object.keys(typed).forEach(function (name) { if (form.elements[name]) form.elements[name].value = typed[name]; });
   });
 })();
 </script>

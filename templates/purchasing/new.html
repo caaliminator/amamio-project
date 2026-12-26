@@ -137,24 +137,30 @@
   </section>
 
   <section class="wz-step" id="itemsStep" data-title="Items and prices"
-           data-hint="{{ ('Each line starts with the prices from cancelled PO ' ~ prev_po.po_no) if prev_po else ('Each line starts with what was requested on PR ' ~ pr_no) }}; change anything that differs on the supplier's quotation. Untick an item to leave it for another PO.">
+           data-hint="{{ ('Each line starts with the prices from cancelled PO ' ~ prev_po.po_no) if prev_po else ('Each line starts with what was requested on PR ' ~ pr_no) }}; change anything that differs on the supplier's quotation. Untick an item to leave it for another PO. If you order less than was approved, the rest is not kept open.">
     <div class="line-cards" id="lineCards">
       {% for it in items %}
       {# The PR's values (pr_*) fill the line; after a failed save the typed
          values (e) are kept instead. #}
       {% set e = edits.get(it.item_id|string) %}
-      {% set pr_qty = '%g'|format((it.approved_qty if it.approved_qty is not none else it.requested_qty)|float) %}
-      {% set pr_unit = it.unit or 'pc' %}
-      {% set pr_price = ('%.2f'|format(it.est_unit_cost|float)) if it.est_unit_cost else '' %}
+      {# What is still to be ordered: approved, less what an earlier PO brought in. #}
+      {% set pr_qty = '%.10g'|format(it.order_qty|float) %}
+      {% set req_unit = it.unit or 'pc' %}
+      {% set pr_unit = req_unit %}
+      {% set pr_price = ('%.10g'|format(it.est_unit_cost|float|round(4))) if it.est_unit_cost else '' %}
       {% set pr_date = req.needed_by or '' %}
       {% set pr_remarks = it.remark or (('For: ' ~ it.purpose_use) if it.purpose_use else '') %}
       {# Starting from a cancelled PO: its line is the starting point. #}
       {% set pl = prev_lines.get(it.item_id|string) %}
       {% set pr_brand = pl.brand_model if pl else '' %}
       {% if pl %}
-        {% set pr_qty = '%g'|format(pl.qty|float) %}
+        {# Quantity, unit and price belong together: the PO's, or (when what
+           one of its boxes holds isn't known) the request's. #}
+        {% if pl.again is not none %}
+        {% set pr_qty = '%.10g'|format(pl.again|float) %}
         {% set pr_unit = pl.unit or pr_unit %}
-        {% set pr_price = ('%.2f'|format(pl.unit_price|float)) if pl.unit_price else '' %}
+        {% set pr_price = ('%.10g'|format(pl.unit_price|float|round(4))) if pl.unit_price else '' %}
+        {% endif %}
         {% set pr_date = pl.requested_delivery or pr_date %}
         {% set pr_remarks = pl.remarks or pr_remarks %}
       {% endif %}
@@ -169,16 +175,17 @@
         <div class="pr-ref">
           <span class="pr-ref-tag">From PR {{ pr_no }}</span>
           <dl>
-            <div><dt>Requested</dt><dd>{{ it.requested_qty|qty(pr_unit) }}</dd></div>
-            <div><dt>Approved</dt><dd>{{ it.approved_qty|qty(pr_unit) if it.approved_qty is not none else '—' }}</dd></div>
-            <div><dt>Est. unit cost</dt><dd>{{ it.est_unit_cost|peso if it.est_unit_cost else '—' }}</dd></div>
-            <div><dt>Est. total</dt><dd>{{ (it.requested_qty|float * it.est_unit_cost|float)|peso if it.est_unit_cost else '—' }}</dd></div>
+            <div><dt>Requested</dt><dd>{{ it.requested_qty|qty(req_unit) }}</dd></div>
+            <div><dt>Approved</dt><dd>{{ it.approved_qty|qty(req_unit) if it.approved_qty is not none else '—' }}</dd></div>
+            {% if it.received_before %}<div><dt>Came on an earlier PO</dt><dd>{{ it.received_before|qty(req_unit) }}, {{ it.order_qty|qty(req_unit) }} still to order</dd></div>{% endif %}
+            <div><dt>Est. unit cost</dt><dd>{{ it.est_unit_cost|unitprice if it.est_unit_cost else '—' }}</dd></div>
+            <div><dt>Est. total</dt><dd>{{ (it.requested_qty|float * it.est_unit_cost|float)|centavos|peso if it.est_unit_cost else '—' }}</dd></div>
             <div><dt>Purpose / use</dt><dd>{{ it.purpose_use or '—' }}</dd></div>
             <div><dt>Budget / category</dt><dd>{{ it.budget_category or '—' }}</dd></div>
             <div><dt>Preferred supplier</dt><dd>{{ it.preferred_supplier or '—' }}</dd></div>
             <div><dt>Remark</dt><dd>{{ it.remark or '—' }}</dd></div>
           </dl>
-          {% if pl %}<div class="pr-ref-prev">Starting values from cancelled PO {{ prev_po.po_no }}: {{ pl.qty|qty(pl.unit) }} × {{ pl.unit_price|peso }} = {{ pl.amount|peso }}{% if pl.brand_model %} · {{ pl.brand_model }}{% endif %}</div>{% endif %}
+          {% if pl %}<div class="pr-ref-prev">{{ 'Starting values from' if pl.again is not none else 'It was on' }} cancelled PO {{ prev_po.po_no }}: {{ pl.qty|qty(pl.unit) }} × {{ pl.unit_price|unitprice }} = {{ pl.amount|peso }}{% if pl.brand_model %} · {{ pl.brand_model }}{% endif %}</div>{% endif %}
         </div>
         <input type="hidden" name="pr_item_id" value="{{ it.item_id }}">
         <input type="hidden" name="include" value="{{ e.include if e else '1' }}" class="js-include-val">
@@ -210,8 +217,11 @@
           </div>
           <div class="form-row">
             <label class="form-label">Unit price (₱)</label>
-            <input type="number" name="unit_price" min="0" step="0.01" inputmode="decimal" value="{{ e.unit_price if e else pr_price }}" data-pr="{{ pr_price }}"
+            <input type="number" name="unit_price" min="0" step="0.0001" inputmode="decimal" value="{{ e.unit_price if e else pr_price }}" data-pr="{{ pr_price }}"
                    placeholder="{{ '0.00' if pr_price else 'No estimate on the PR' }}" class="js-price">
+            <input type="hidden" name="free" value="{{ '1' if e and e.free == '1' else '0' }}" class="js-free-val">
+            <label class="flex gap-sm small" style="align-items:center;margin-top:6px"><input type="checkbox" class="js-free" data-review-skip {{ 'checked' if e and e.free == '1' }}> Free of charge</label>
+            {% if it.last_paid %}<div class="form-hint">Last paid {{ it.last_paid.po_price|unitprice }} per {{ it.last_paid.po_unit or 'unit' }}{% if it.last_paid.supplier_name %} to {{ it.last_paid.supplier_name }}{% endif %}, {{ it.last_paid.effective_on|longdate }}</div>{% endif %}
           </div>
           {# Amount = qty × unit price; typing an amount works out the unit
              price (only qty and unit price are sent — the server computes
@@ -219,7 +229,7 @@
           <div class="form-row">
             <label class="form-label">Amount (₱)</label>
             <input type="number" min="0" step="0.01" inputmode="decimal" class="js-line-amount" data-review-skip
-                   value="{{ '%.2f'|format(pr_qty|float * pr_price|float) if pr_price else '' }}" placeholder="0.00">
+                   value="{{ '%.2f'|format((pr_qty|float * pr_price|float)|centavos) if pr_price else '' }}" placeholder="0.00">
           </div>
         </div>
         <div class="form-grid cols-2">
@@ -423,11 +433,16 @@
 
   function peso(v) { return "₱" + v.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function num(el) { return parseFloat(el.value) || 0; }
+  // One line in pesos: to the centavo, as the server saves it.
+  function lineAmount(c) { return window.IMS.centavos(num(c.querySelector(".js-qty")) * num(c.querySelector(".js-price"))); }
   function subtotal() {
     var sum = 0;
     cards.querySelectorAll("[data-line]").forEach(function (c) {
       var on = c.querySelector(".js-include").checked;
-      var amt = num(c.querySelector(".js-qty")) * num(c.querySelector(".js-price"));
+      var amt = lineAmount(c), free = c.querySelector(".js-free").checked;
+      c.querySelector(".js-free-val").value = free ? "1" : "0";
+      c.querySelector(".js-price").readOnly = c.querySelector(".js-line-amount").readOnly = free;
+      if (free && c.querySelector(".js-price").value !== "") { c.querySelector(".js-price").value = ""; showAmount(c); amt = 0; }
       c.querySelector(".js-include-val").value = on ? "1" : "0";
       c.style.opacity = on ? "" : ".5";
       if (on) sum += amt;
@@ -443,7 +458,7 @@
   function vatAmount(sub) {
     if (!isVat()) return 0;
     var rate = Math.min(100, Math.max(0, num(document.getElementById("vat_rate"))));
-    return Math.round(Math.max(0, sub - num(document.getElementById("discount"))) * rate) / 100;
+    return window.IMS.centavos(Math.max(0, sub - num(document.getElementById("discount"))) * rate / 100);
   }
   function update() {
     var sub = subtotal(), vat = vatAmount(sub);
@@ -469,15 +484,14 @@
   // Amount and unit price follow each other: change the qty or price and the
   // amount is worked out; type an amount and the unit price is.
   function showAmount(card) {
-    var amt = num(card.querySelector(".js-qty")) * num(card.querySelector(".js-price"));
-    card.querySelector(".js-line-amount").value = card.querySelector(".js-price").value === "" ? "" : amt.toFixed(2);
+    card.querySelector(".js-line-amount").value = card.querySelector(".js-price").value === "" ? "" : lineAmount(card).toFixed(2);
   }
   cards.addEventListener("input", function (e) {
     var card = e.target.closest && e.target.closest("[data-line]");
     if (!card) return;
     if (e.target.classList.contains("js-line-amount")) {
       var q = num(card.querySelector(".js-qty"));
-      card.querySelector(".js-price").value = q > 0 && e.target.value !== "" ? (num(e.target) / q).toFixed(2) : "";
+      card.querySelector(".js-price").value = q > 0 && e.target.value !== "" ? String(Math.round(num(e.target) / q * 10000) / 10000) : "";
     } else if (e.target.classList.contains("js-qty") || e.target.classList.contains("js-price")) {
       showAmount(card);
     }
@@ -516,8 +530,15 @@
 
   var step = document.getElementById("itemsStep");
   step.addEventListener("wz:validate", function (e) {
+    var unpriced = Array.prototype.filter.call(cards.querySelectorAll("[data-line]"), function (c) {
+      return c.querySelector(".js-include").checked && !c.querySelector(".js-free").checked
+        && !(num(c.querySelector(".js-price")) > 0);
+    })[0];
     if (!cards.querySelector(".js-include:checked")) {
       e.preventDefault(); e.detail.message = "Keep at least one item on this PO.";
+    } else if (unpriced) {
+      e.preventDefault();
+      e.detail.message = "Enter the unit price of " + unpriced.querySelector(".js-desc").value + ", or tick Free of charge.";
     } else if (!supplierFits()) {
       e.preventDefault();
       e.detail.message = document.getElementById("supplier_search").value +

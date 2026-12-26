@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "_ct.html" import ct_topbar, ct_box, ct_row, ct_lead, ct_nothing with context %}
+{% from "material_prices/_bits.html" import change, needed_prices with context %}
+{% block title %}Material Prices{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Material Prices</h1>
+    <p class="page-sub">What each material costs now and what it cost before. A cost includes its share of the PO's freight, fees, tax and discount.</p>
+  </div>
+  {% if can('catalog') %}<div class="page-head-actions"><a class="btn btn-ghost btn-sm" href="{{ url_for('catalog.materials') }}">{{ icon('box', 15) }} Enter a cost on Materials</a></div>{% endif %}
+</div>
+
+{{ needed_prices(needed) }}
+
+<div class="figures mb">
+  <div class="figure"><div class="figure-label">Materials</div><div class="figure-value">{{ rows|length }}</div></div>
+  <div class="figure"><div class="figure-label">Cost more than before</div><div class="figure-value">{{ up }}</div></div>
+  <div class="figure"><div class="figure-label">Cost less than before</div><div class="figure-value">{{ down }}</div></div>
+  <div class="figure"><div class="figure-label">No price yet</div><div class="figure-value">{{ no_price }}</div></div>
+</div>
+
+<div data-ct="material-prices">
+{{ ct_topbar(search="Search material or supplier…", filters=[('data-category', 'Kind', categories)]) }}
+{% call ct_box('prices', 'Prices', 'Open a material to see its price over time.', 'green', 'chart', rows|length,
+               ['Material', 'Cost now', 'Cost before', 'Change', 'Last paid', ''],
+               'minmax(190px, 2fr) minmax(115px, 1fr) minmax(105px, 1fr) minmax(105px, 1fr) minmax(165px, 1.4fr) minmax(95px, auto)',
+               tabbed=false, empty='No material here matches.') %}
+  {% for r in rows %}
+    {% set href = url_for('material_prices.material', material_id=r.id) %}
+    {% call ct_row('prices', href=href, search=r.name ~ ' ' ~ (r.paid.supplier_name if r.paid else ''),
+                   data={'category': r.category}) %}
+      {% call ct_lead('box', r.name, href) %}{{ r.category }}{% endcall %}
+      <div role="cell" class="prt-num" data-label="Cost now">{% if r.current is not none %}{{ r.current|unitprice }}<div class="prt-small">per {{ r.unit }}</div>{% else %}No price yet{% endif %}{% if r.waiting %}<div class="prt-small">Price per {{ r.unit }} needed</div>{% endif %}</div>
+      <div role="cell" class="prt-num" data-label="Cost before">{{ r.previous|unitprice if r.previous is not none else '—' }}</div>
+      <div role="cell" data-label="Change">{{ change(r.change) }}</div>
+      <div role="cell" class="prt-date" data-label="Last paid">{% if r.paid %}{{ r.paid.po_price|unitprice }} per {{ r.paid.po_unit or r.unit }}<div class="prt-small">{{ r.paid.effective_on|longdate }}{% if r.paid.supplier_name %} · {{ r.paid.supplier_name }}{% endif %}</div>{% else %}<span class="muted">No PO received yet</span>{% endif %}</div>
+      <div role="cell" class="prt-cell-end"><a class="btn btn-ghost btn-sm" href="{{ href }}">Open {{ icon('arrow-right', 14) }}</a></div>
+    {% endcall %}
+  {% endfor %}
+{% endcall %}
+{{ ct_nothing() }}
+</div>
+{% endblock %}

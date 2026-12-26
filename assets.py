@@ -24,9 +24,12 @@ def _asset_or_404(asset_id):
     return asset
 
 
-def _grouped_options():
-    """[(category, [assets])] for the 'which item?' selects."""
+def _grouped_options(asset=None):
+    """[(category, [assets])] for the 'which item?' selects; with the one the
+    page was opened from, also when none of it is left (new units came in)."""
     rows = [svc.asset_row(a) for a in svc.active_assets()]
+    if asset and asset.get("active", True) and not svc.has_units(asset):
+        rows.append(svc.asset_row(asset))
     return svc.group_assets(rows)
 
 
@@ -50,11 +53,13 @@ def index():
 def detail(asset_id):
     asset = _asset_or_404(asset_id)
     logs = svc.maintenance_rows(asset_id)
-    row = svc.asset_row(asset, logs[0] if logs else None)
+    row = svc.asset_row(asset, svc.service_state(asset_id))
     return render_template(
         "assets/detail.html", a=row,
         moves=svc.movement_rows(asset_id, limit=8),
-        logs=logs[:6], log_count=len(logs),
+        logs=logs[:6], log_count=len(logs), gone=not svc.has_units(asset),
+        open_logs=[l for l in logs if l.get("status") != "Completed"],
+        statuses=svc.MAINTENANCE_STATUS, today=services.today_iso(),
         out_rows=[o for o in svc.assets_out() if o["asset_id"] == asset_id])
 
 
@@ -75,6 +80,7 @@ def movements():
 def move():
     form = request.form if request.method == "POST" else request.args
     start = 0
+    asset = db.get("assets", form.get("asset_id"))
     if request.method == "POST":
         movement, err = svc.record_movement(
             form.get("asset_id"), form.get("direction"), form.get("reason"),
@@ -90,12 +96,10 @@ def move():
             return redirect(url_for("assets.detail", asset_id=movement["asset_id"]))
         flash(err, "error")
         start = 2
-    elif form.get("asset_id") and form.get("direction") in ("IN", "OUT"):
+    elif asset and form.get("direction") in ("IN", "OUT"):
         start = 2       # came from an equipment page: straight to "why"
-    elif form.get("asset_id"):
-        start = 0
     return render_template(
-        "assets/move.html", form=form, start=start, groups=_grouped_options(),
+        "assets/move.html", form=form, asset=asset, start=start, groups=_grouped_options(asset),
         out_reasons=svc.ASSET_OUT_REASONS, in_reasons=svc.ASSET_IN_REASONS,
         returnable=svc.RETURNABLE_OUT, conditions=svc.ASSET_CONDITIONS,
         today=services.today_iso())
@@ -151,6 +155,7 @@ def maintenance(asset_id=None):
             performed_time=form.get("performed_time") or "",
             cost=form.get("cost") or 0, next_due=form.get("next_due") or "",
             downtime_hours=form.get("downtime_hours") or 0,
+            parts_on_po=form.get("parts_on_po") == "1",
             notes=form.get("notes") or "", user_id=current_user()["id"])
         if not err:
             flash("%s logged for %s." % (log["type"], log["asset_name"]), "success")
@@ -161,6 +166,18 @@ def maintenance(asset_id=None):
         "assets/maintenance.html", form=form, chosen=chosen, start=start,
         groups=_grouped_options(), types=svc.MAINTENANCE_TYPES,
         statuses=svc.MAINTENANCE_STATUS, today=services.today_iso())
+
+
+@assets_bp.route("/maintenance/<int:log_id>/status", methods=["POST"])
+@module_required("assets")
+def maintenance_status(log_id):
+    log = db.get("maintenance_logs", log_id)
+    if not log:
+        abort(404)
+    _asset_or_404(log.get("asset_id"))
+    log, err = svc.update_maintenance(log_id, request.form, current_user()["id"])
+    flash(err or "%s is now %s." % (log["type"], log["status"]), "error" if err else "success")
+    return redirect(url_for("assets.detail", asset_id=db.get("maintenance_logs", log_id)["asset_id"]))
 
 
 # --- Printable paper forms -----------------------------------------------------

@@ -45,7 +45,7 @@
           <td class="nowrap">{{ r.received_date|longdate }}<div class="muted small">{% if can('receiving') and r.delivery_id %}<a href="{{ url_for('receiving.batch', batch_id=r.delivery_id) }}">{{ r.delivery_ref }}</a>{% else %}{{ r.delivery_ref }}{% endif %} · {{ r.boxes }} box{{ 'es' if r.boxes != 1 }}</div></td>
           <td class="nowrap">{% if r.expiry_date %}{{ r.expiry_date|longdate }}
             <div class="small bt-days {{ 'is-bad' if r.days_left is not none and r.days_left < 0 else ('is-warn' if r.days_left is not none and r.days_left <= soon else '') }}">
-              {% if r.days_left < 0 %}expired {{ -r.days_left }} day{{ 's' if r.days_left != -1 }} ago{% elif r.days_left == 0 %}expires today{% else %}{{ r.days_left }} day{{ 's' if r.days_left != 1 }} left{% endif %}</div>
+              {% if r.days_left is none %}check this date{% elif r.days_left < 0 %}expired {{ -r.days_left }} day{{ 's' if r.days_left != -1 }} ago{% elif r.days_left == 0 %}expires today{% else %}{{ r.days_left }} day{{ 's' if r.days_left != 1 }} left{% endif %}</div>
             {% else %}<span class="muted">Not recorded</span>{% endif %}{% if r.mfg_date %}<div class="muted small">MFG {{ r.mfg_date|longdate }}</div>{% endif %}</td>
           <td><span class="badge {{ r.badge }}">{{ r.status }}</span></td>
           <td class="num bt-left">{{ r.in_storage|qty(r.unit) if r.in_storage else '—' }}</td>

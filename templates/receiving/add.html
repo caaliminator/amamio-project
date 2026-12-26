@@ -8,7 +8,17 @@
 <h1 class="wz-title">Add a box that was missed</h1>
 <p class="wz-hint">It joins delivery {{ batch.ref_no }} and gets its own QR label.</p>
 <form method="post" class="wz-body" data-item>
-  {{ item_fields(none, materials, categories, category_of, track_labels, conditions) }}
+  {% if po_lines %}
+  <div class="form-row">
+    <label class="form-label" for="po_line_no">Which line of PO {{ batch.po_no }}?</label>
+    <select id="po_line_no" name="po_line_no">
+      <option value="">The line that ordered the item, if any</option>
+      {% for l in po_lines %}<option value="{{ l.line_no }}" data-material="{{ l.material_id }}"{{ ' selected' if form.po_line_no == l.line_no|string }}>Line {{ l.line_no }}: {{ l.description }} (ordered {{ l.qty|qty(l.unit) }}, still to come {{ l.remaining|qty(l.unit) }})</option>{% endfor %}
+    </select>
+    <div class="form-hint">The boxes then count as received on the purchase order.</div>
+  </div>
+  {% endif %}
+  {{ item_fields(form or none, materials, categories, category_of, track_labels, conditions) }}
   <div class="flex gap-sm">
     <button class="btn btn-primary" type="submit">Add &amp; print label</button>
     <a class="btn btn-ghost" href="{{ url_for('receiving.batch', batch_id=batch.id) }}">Cancel</a>
@@ -16,4 +26,22 @@
 </form>
 </div>
 {{ item_script() }}
+{% if po_lines %}
+<script>
+(function () {
+  // Picking a PO line picks its item; another item can't be on that line.
+  var line = document.getElementById("po_line_no"), item = document.querySelector(".js-material");
+  line.addEventListener("change", function () {
+    var id = line.options[line.selectedIndex].getAttribute("data-material");
+    if (!id) return;
+    item.value = id;
+    item.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  item.addEventListener("change", function () {
+    var id = line.options[line.selectedIndex].getAttribute("data-material");
+    if (id && id !== item.value) line.value = "";
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}

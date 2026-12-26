@@ -29,6 +29,8 @@ def _queue_row(r):
     r["pr_label"] = pur.pr_number(r)
     r["summary"] = pur.summary_line(r)
     r["total"] = pur.total_estimated(r)
+    r["approved_total"] = pur.total_approved(r)
+    r["requester_notes"] = pur.requester_notes(r)
     r["stage"] = pur.approval_stage(r)
     return r
 
@@ -89,7 +91,9 @@ def decide(request_id):
                                           request.form.get("remarks") or "", action)
         if err:
             flash(err, "error")
-            return redirect(url_for("requests.detail", id=request_id))
+            if not pur.can_approve(user, db.get("purchase_requests", request_id) or {}):
+                return redirect(url_for("requests.detail", id=request_id))
+            return _decide_page(req, user, stage, materials_by_id, request.form), 400
         if updated.get("status") == pur.FOR_FINAL:
             flash("Request %s checked — sent to the Super Admin for final approval."
                   % pur.pr_number(updated), "success")
@@ -100,7 +104,11 @@ def decide(request_id):
             return redirect(url_for("requests.detail", id=request_id))
         return redirect(url_for("approvals.index"))
 
-    # GET — enrich items for display
+    return _decide_page(req, user, stage, materials_by_id)
+
+
+def _decide_page(req, user, stage, materials_by_id, form=None):
+    """The approval page; after an error ``form`` is what was typed."""
     view = _queue_row(dict(req))
     items = []
     for it in req.get("items", []):
@@ -108,7 +116,13 @@ def decide(request_id):
         mat = materials_by_id.get(it.get("material_id"), {})
         row["display_name"] = it.get("name") or mat.get("name", "Material #%s" % it.get("material_id"))
         row["display_unit"] = it.get("unit") or mat.get("unit", "pc")
+        qty = it.get("approved_qty") if it.get("approved_qty") not in (None, "") else it.get("requested_qty")
+        row["qty_value"] = "%.10g" % services._to_float(qty)
+        row["ticked"] = it.get("status") == "Rejected"
+        if form is not None:
+            row["qty_value"] = form.get("approved_qty_%d" % it["item_id"]) or ""
+            row["ticked"] = form.get("reject_%d" % it["item_id"]) == "1"
         items.append(row)
     view["items"] = items
-    return render_template("approvals/decide.html", req=view, me=user,
+    return render_template("approvals/decide.html", req=view, me=user, remarks=(form or {}).get("remarks") or "",
                            stage=stage, urgency_badge=services.URGENCY_BADGE)

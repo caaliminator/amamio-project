@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{{ e.description }}{% endblock %}
+{% block content %}
+<div class="focus">
+<a class="back-link" href="{{ url_for('expenses.index') }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Expenses</span></a>
+
+<div class="record-head">
+  <div>
+    <div class="record-code">EXPENSE NO. {{ e.id }}</div>
+    <h1 class="record-title">{{ e.amount|peso }} for {{ e.description }}</h1>
+    <div class="muted small">{{ e.category }} · {{ e.spent_on|longdate }}</div>
+  </div>
+  {% if e.voided %}<span class="badge badge-danger">Voided</span>{% endif %}
+</div>
+
+{% if e.voided %}
+<div class="card mb"><b>Voided by {{ voided_by }}, {{ voided_at }}</b><p style="margin:4px 0 0">{{ e.void_reason }}</p><p class="muted small" style="margin:4px 0 0">It is not counted in the report.</p></div>
+{% endif %}
+
+<div class="card mb">
+  <div class="card-title">Details</div>
+  <dl class="review-list">
+    {% if e.qty %}<dt>Quantity</dt><dd>{{ e.qty|qty(e.unit) }}</dd>{% endif %}
+    <dt>Paid to</dt><dd>{{ e.payee or '—' }}</dd>
+    <dt>Receipt or bill no.</dt><dd>{{ e.reference or '—' }}</dd>
+    {% if e.notes %}<dt>Notes</dt><dd>{{ e.notes }}</dd>{% endif %}
+    <dt>Recorded by</dt><dd>{{ recorded_by }}, {{ recorded_at }}</dd>
+    <dt>Receipt</dt><dd>{% if e.receipt_file %}{% set file = url_for('expenses.receipt', expense_id=e.id) %}<a class="proof-link" href="{{ file }}" target="_blank" rel="noopener">{% if e.receipt_kind == 'image' %}<img class="proof-large" src="{{ file }}" alt="Receipt" loading="lazy">{% else %}{{ icon('paperclip', 15) }} {{ e.receipt_name }}{% endif %}</a>{% else %}<span class="muted">None attached</span>{% endif %}</dd>
+  </dl>
+</div>
+
+{% if not e.voided %}
+<form class="card" method="post" action="{{ url_for('expenses.void', expense_id=e.id) }}">
+  <div class="card-title">Entered by mistake?</div>
+  <p class="muted small">Void it, then enter it again. The record stays, with your reason.</p>
+  <div class="form-row">
+    <label class="form-label" for="reason">Reason <span class="req">*</span></label>
+    <input type="text" id="reason" name="reason" maxlength="300" required placeholder="e.g. Entered twice">
+  </div>
+  <button class="btn btn-danger" type="submit" data-confirm="Void this expense?" data-confirm-text="It will no longer count in the report." data-confirm-label="Void it">Void this expense</button>
+</form>
+{% endif %}
+</div>
+{% endblock %}

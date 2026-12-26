@@ -70,23 +70,23 @@
   <div class="form-label">What was done <span class="muted small">— the first three are required</span></div>
   <div class="tick-grid">
     {% for c in containment %}
-    <label class="tick-tile"><input type="checkbox" name="containment" value="{{ c }}">
+    <label class="tick-tile"><input type="checkbox" name="containment" value="{{ c }}"{{ ' checked' if c in ticked }}>
       <span>{{ icon('check', 14) }}</span><b>{{ c }}{% if loop.index <= 3 %} <i class="req">*</i>{% endif %}</b></label>
     {% endfor %}
   </div>
   <div class="form-grid cols-2 mt">
     <div class="form-row">
       <label class="form-label" for="hold_location">Hold / quarantine location <span class="req">*</span></label>
-      <input type="text" id="hold_location" name="hold_location" maxlength="80" required placeholder="e.g. Quarantine rack Q-1">
+      <input type="text" id="hold_location" name="hold_location" maxlength="80" required value="{{ form.hold_location or '' }}" placeholder="e.g. Quarantine rack Q-1">
     </div>
     <div class="form-row">
       <label class="form-label" for="tag_no">Tag no.</label>
-      <input type="text" id="tag_no" name="tag_no" maxlength="40" value="{{ ncr.box_code }}">
+      <input type="text" id="tag_no" name="tag_no" maxlength="40" value="{{ form.tag_no if form.tag_no is defined else ncr.box_code }}">
     </div>
     <div class="form-row">
       <label class="form-label" for="qty_segregated">Quantity physically segregated</label>
       <div class="big-field">
-        <input type="number" id="qty_segregated" name="qty_segregated" step="0.001" min="0" inputmode="decimal" value="{{ '%g'|format(ncr.qty_affected|float) }}">
+        <input type="number" id="qty_segregated" name="qty_segregated" step="0.001" min="0" inputmode="decimal" value="{{ form.qty_segregated if form.qty_segregated is defined else '%.10g'|format(ncr.qty_affected|float) }}">
         <span class="unit">{{ ncr.unit }}</span>
       </div>
     </div>
@@ -115,11 +115,13 @@
   {% if can_decide %}
   <form method="post" action="{{ url_for('receiving.ncr_dispose', ncr_id=ncr.id) }}" class="card bx-card mb" id="disposeForm">
     {{ part_head('D', 'Disposition', 'QA / an authorized approver decides what happens to the material.', 'now') }}
+    {% set nothing_usable = box_status == 'On Hold' and not good_qty %}
+    {% if nothing_usable %}<p class="form-hint mb-sm">Nothing in this box is usable, so it can't be released.</p>{% endif %}
     <div class="choice-grid cols-3 ncr-choices">
-      {% for key, label, releases in dispositions if not releases or box_status != 'Rejected' %}
+      {% for key, label, releases in dispositions if not releases or (box_status != 'Rejected' and not nothing_usable) %}
       {% set title, _, sub = label.partition(' — ') %}
       <label class="choice">
-        <input type="radio" name="disposition" value="{{ key }}" required data-releases="{{ 1 if releases else 0 }}" data-justify="{{ 1 if key in needs_justification else 0 }}">
+        <input type="radio" name="disposition" value="{{ key }}" required data-releases="{{ 1 if releases else 0 }}" data-justify="{{ 1 if key in needs_justification else 0 }}"{{ ' checked' if form.disposition == key }}>
         <span class="choice-card"><span class="choice-icon">{{ icon(disp_icons.get(key, 'check'), 18) }}</span>
           <span><span class="choice-title">{{ title }}</span>
             <span class="choice-sub">{% if sub %}{{ sub[:1]|upper ~ sub[1:] }}. {% endif %}{% if releases %}The usable part joins stock.{% else %}Nothing joins stock.{% endif %}{% if key == 'rework' %} QA approval required.{% endif %}</span></span></span>
@@ -129,28 +131,28 @@
     <div class="form-row mt" id="acceptedRow" style="display:none">
       <label class="form-label" for="accepted_qty">Quantity accepted</label>
       <div class="big-field" style="max-width:320px">
-        <input type="number" id="accepted_qty" name="accepted_qty" step="0.001" min="0" inputmode="decimal" value="{{ '%g'|format((good_qty or 0)|float) }}">
+        <input type="number" id="accepted_qty" name="accepted_qty" step="0.001" min="0" inputmode="decimal" value="{{ form.accepted_qty if form.accepted_qty is defined else '%.10g'|format((good_qty or 0)|float) }}">
         <span class="unit">{{ ncr.unit }}</span>
       </div>
       <div class="form-hint">After sorting, enter what passed. The rest is written off as can't be used.</div>
     </div>
     <div class="form-row mt" id="justifyRow" style="display:none">
       <label class="form-label" for="justification">Technical justification <span class="req">*</span></label>
-      <textarea id="justification" name="justification" rows="2" placeholder="Why this is acceptable, and the conditions"></textarea>
+      <textarea id="justification" name="justification" rows="2" placeholder="Why this is acceptable, and the conditions">{{ form.justification or '' }}</textarea>
     </div>
     <div class="form-grid cols-2 mt">
       <div class="form-row">
         <label class="form-label" for="disposition_details">Disposition details / reference</label>
-        <input type="text" id="disposition_details" name="disposition_details" maxlength="200" placeholder="e.g. RTS slip no., credit memo no., COA received">
+        <input type="text" id="disposition_details" name="disposition_details" maxlength="200" value="{{ form.disposition_details or '' }}" placeholder="e.g. RTS slip no., credit memo no., COA received">
       </div>
       <div class="form-row">
         <label class="form-label" for="supplier_response">Supplier corrective action / response</label>
-        <input type="text" id="supplier_response" name="supplier_response" maxlength="300">
+        <input type="text" id="supplier_response" name="supplier_response" maxlength="300" value="{{ form.supplier_response or '' }}">
       </div>
     </div>
     <div class="form-row">
       <label class="form-label" for="qa_approved_by_name">QA / authorized approval <span class="req">*</span></label>
-      <input type="text" id="qa_approved_by_name" name="qa_approved_by_name" maxlength="120" required value="{{ with_position(name=me_name) }}">
+      <input type="text" id="qa_approved_by_name" name="qa_approved_by_name" maxlength="120" required value="{{ form.qa_approved_by_name if form.qa_approved_by_name is defined else with_position(name=me_name) }}">
     </div>
     <div class="flex bx-actions">
       <button class="btn btn-primary" type="submit">{{ icon('check', 15) }} Save disposition</button>
@@ -164,6 +166,7 @@
       var rework = picked && picked.value === "rework";
       var justify = picked && picked.getAttribute("data-justify") === "1";
       document.getElementById("acceptedRow").style.display = rework ? "" : "none";
+      document.getElementById("accepted_qty").disabled = !rework;   // not sent while hidden
       document.getElementById("justifyRow").style.display = justify ? "" : "none";
       document.getElementById("justification").required = !!justify;
     }
@@ -198,12 +201,12 @@
     {% if not ncr.supplier_response %}
     <div class="form-row">
       <label class="form-label" for="supplier_response_close">Supplier corrective action / response</label>
-      <input type="text" id="supplier_response_close" name="supplier_response" maxlength="300">
+      <input type="text" id="supplier_response_close" name="supplier_response" maxlength="300" value="{{ form.supplier_response or '' }}">
     </div>
     {% endif %}
     <div class="form-row">
       <label class="form-label" for="closure_verified_by_name">Closure verified by <span class="req">*</span></label>
-      <input type="text" id="closure_verified_by_name" name="closure_verified_by_name" maxlength="120" required value="{{ with_position(name=me_name) }}">
+      <input type="text" id="closure_verified_by_name" name="closure_verified_by_name" maxlength="120" required value="{{ form.closure_verified_by_name if form.closure_verified_by_name is defined else with_position(name=me_name) }}">
     </div>
   </div>
   <div class="flex bx-actions">

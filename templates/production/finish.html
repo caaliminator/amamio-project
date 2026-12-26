@@ -2,45 +2,49 @@
 {% block title %}Finish {{ rec.batch_no }}{% endblock %}
 {% block content %}
 {% include "production/_inputs.html" %}
-<a class="back-link" href="{{ url_for('production.batch', batch_id=rec.id) }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> {{ rec.batch_no }} · {{ rec.product_name }}</span></a>
+<a class="back-link" href="{{ url_for('production.batch', batch_id=rec.id) }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> {{ rec.batch_no }} · {{ rec.title }}</span></a>
 
 {% if shortages %}
 <div class="wizard"><div class="wz-error is-shown" style="margin:0 0 16px">
   Not enough stock to finish this batch:
   {% for s in shortages %}{{ s.name }} needs {{ s.required|qty(s.unit) }}, only {{ s.available|qty(s.unit) }} on hand{{ '; ' if not loop.last }}{% endfor %}.
-  Receive more before saving.
+  {{ advice }}{% if can('catalog') and shortages|selectattr('source', 'equalto', 'leftover')|list %} <a href="{{ url_for('catalog.materials') }}">Open Materials</a>{% endif %}
 </div></div>
 {% endif %}
 
 <form method="post" class="wizard" id="finishForm" data-wizard data-wizard-start="{{ start }}"
       data-submit-label="Save and post to stock" data-cancel="{{ url_for('production.batch', batch_id=rec.id) }}">
 
-  <section class="wz-step" data-title="When did the batch end?"
+  <section class="wz-step" id="endStep" data-title="When did the batch end?"
            data-hint="Started {{ rec.start_at[:16]|replace('T', ' ') }}.">
     <div class="wz-body">
       <div class="form-row">
         <label class="form-label" for="end_at">End date &amp; time <span class="req">*</span></label>
         <input type="datetime-local" id="end_at" name="end_at" required min="{{ rec.start_at[:16] }}"
-               value="{{ form.end_at or now_local }}">
+               max="{{ now_local[:10] }}T23:59" value="{{ form.end_at or now_local }}">
       </div>
     </div>
   </section>
 
   <section class="wz-step" id="yieldStep" data-title="How much came out?"
-           data-hint="Count the finished units. The theoretical yield is the batch size.">
+           data-hint="Count the finished units{{ ' of each size' if rec.sizes|length > 1 }}. The theoretical yield is what the batch planned.">
     <div class="wz-body">
-      <div class="figures mb">
-        <div class="figure"><div class="figure-label">Theoretical yield</div><div class="figure-value">{{ rec.theoretical_yield|qty }}<small>{{ rec.unit }}</small></div></div>
-      </div>
+      {% for o in rec.sizes %}
+      {% set field = 'out_qty_%d'|format(o.product_id) %}
       <div class="form-row">
-        <label class="form-label" for="actual_yield">Actual yield <span class="req">*</span></label>
+        <label class="form-label" for="{{ field }}">{{ 'Actual yield' if rec.sizes|length == 1 else o.product_name }} <span class="req">*</span></label>
         <div class="big-field">
-          <input type="number" id="actual_yield" name="actual_yield" min="0" step="any" required inputmode="decimal"
-                 value="{{ form.actual_yield if form.actual_yield is defined else ('%g'|format(rec.theoretical_yield|float)) }}">
-          <span class="unit">{{ rec.unit }}</span>
+          <input type="number" id="{{ field }}" name="{{ field }}" min="0" step="{{ '1' if o.product_id in whole else 'any' }}" required inputmode="{{ 'numeric' if o.product_id in whole else 'decimal' }}"
+                 data-size="{{ o.product_id }}" data-planned="{{ o.planned_qty }}"
+                 value="{{ form[field] if form[field] is defined else form.actual_yield if form.actual_yield is defined and rec.sizes|length == 1 else ('%.10g'|format(o.planned_qty|float)) }}">
+          <span class="unit">{{ o.unit }}</span>
         </div>
-        <div class="form-hint" id="yieldPct"></div>
+        <div class="form-hint">Theoretical yield {{ o.planned_qty|qty(o.unit) }}<span data-pct></span></div>
       </div>
+      {% endfor %}
+      {% if confirm %}
+      <label class="check-row mb-sm"><input type="checkbox" name="confirm_yield" value="1"> I counted again: this number is right</label>
+      {% endif %}
       <div class="form-grid cols-2">
         <div class="form-row">
           <label class="form-label" for="yield_conducted_by">Conducted by</label>
@@ -54,7 +58,116 @@
     </div>
   </section>
 
-  <section class="wz-step" data-title="Testing"
+  <section class="wz-step" id="usedStep" data-title="What was really used?"
+           data-hint="Stock goes down by these amounts. They start from what was weighed; the packaging follows the pieces made. Add jars, caps or bottles that broke.">
+    <div class="wz-body hq-body">
+      {% if honey %}
+      <div class="hq-section">
+        <div class="hq-head"><span class="hq-num"></span>
+          <div><div class="hq-title">Honey</div>
+            <div class="hq-sub">{{ 'The kilos taken from each container.' if honey.picks else 'The kilos taken.' }}</div></div>
+        </div>
+        <div class="form-grid cols-2">
+          {% for p in honey.picks %}
+          {% set field = 'container_kg_%d'|format(p.honey_container_id) %}
+          <div class="form-row">
+            <label class="form-label" for="{{ field }}">{{ p.code }}</label>
+            <div class="big-field">
+              <input type="number" id="{{ field }}" name="{{ field }}" min="0" max="{{ p.max }}" step="0.001" inputmode="decimal" required
+                     data-honey value="{{ form[field] if form[field] is defined else '%.10g'|format(p.kg|float) }}">
+              <span class="unit">kg</span>
+            </div>
+            <div class="form-hint">Reserved {{ p.kg|qty('kg') }}{% if p.moisture_pct is not none %} · {{ p.moisture_pct }}% moisture{% endif %} · up to {{ p.max|qty('kg') }}</div>
+          </div>
+          {% endfor %}
+          {% if honey.unrecorded or not honey.picks %}
+          <div class="form-row">
+            <label class="form-label" for="honey_unrecorded">Containers not recorded</label>
+            <div class="big-field">
+              <input type="number" id="honey_unrecorded" name="honey_unrecorded" min="0" max="{{ honey.unrecorded_max }}" step="0.001" inputmode="decimal" required
+                     data-honey value="{{ form.honey_unrecorded if form.honey_unrecorded is defined else '%.10g'|format(honey.unrecorded) }}">
+              <span class="unit">kg</span>
+            </div>
+            <div class="form-hint">Planned {{ honey.unrecorded|qty('kg') }}</div>
+          </div>
+          {% endif %}
+        </div>
+        <div class="tally" id="honeyTally" aria-live="polite"></div>
+      </div>
+      {% endif %}
+      {% set ns = namespace(shown=0) %}
+      <div class="hq-section">
+        <div class="hq-head"><span class="hq-num"></span>
+          <div><div class="hq-title">{{ 'Other ingredients and packaging' if honey else 'Ingredients and packaging' }}</div>
+            <div class="hq-sub">Change a line only when something else was used.</div></div>
+        </div>
+        <div class="form-grid cols-2">
+          {% for l in rec.dispensing or [] %}
+          {% set i = loop.index0 %}
+          {% if not honey or i not in honey.lines %}
+          {% set field = 'used_qty_%d'|format(i) %}
+          {% set ns.shown = ns.shown + 1 %}
+          <div class="form-row">
+            <label class="form-label" for="{{ field }}">{{ l.ingredient }}</label>
+            <div class="big-field">
+              <input type="number" id="{{ field }}" name="{{ field }}" min="0" step="0.001" inputmode="decimal" required
+                     data-used="{{ i }}" {{ 'data-touched' if i in touched }}
+                     value="{{ form[field] if form[field] is defined else '%.10g'|format(defaults[i]) }}">
+              <span class="unit">{{ l.unit or 'unit' }}</span>
+            </div>
+            {% if i in rates %}<input type="hidden" name="touched_{{ i }}" data-typed="{{ i }}">{% endif %}
+            <div class="form-hint">Weighed {{ l.theoretical_qty|qty(l.unit) }}{% if i in rates %} for the planned pieces{% endif %}</div>
+          </div>
+          {% endif %}
+          {% endfor %}
+        </div>
+        {% if not ns.shown %}<p class="form-hint">Nothing else was dispensed.</p>{% endif %}
+      </div>
+    </div>
+  </section>
+
+  <section class="wz-step" id="costStep" data-title="Labor and other costs"
+           data-hint="Who worked on this batch and for how long, and any cost you were told about. Leave blank what you don't know.">
+    <div class="wz-body hq-body">
+      <div class="hq-section">
+        <div class="hq-head"><span class="hq-num"></span>
+          <div><div class="hq-title">Labor</div><div class="hq-sub">Counted by the hour, by the day, or as one job.</div></div>
+        </div>
+        <div class="chip-choices mb-sm" data-review-label="Labor counted">
+          {% for key, label, _ in labor_bases %}
+          <label class="chip-choice"><input type="radio" name="labor_basis" value="{{ key }}" {{ 'checked' if (form.labor_basis or labor_basis) == key }}><span>{{ label }}</span></label>
+          {% endfor %}
+        </div>
+        <div class="form-grid cols-3">
+          <div class="form-row"><label class="form-label" for="labor_workers">People who worked</label>
+            <input type="number" id="labor_workers" name="labor_workers" min="0" step="1" inputmode="numeric" value="{{ form.labor_workers or '' }}"></div>
+          <div class="form-row" id="laborTimeRow"><label class="form-label" for="labor_time" id="laborTimeLabel">Days each worked</label>
+            <input type="number" id="labor_time" name="labor_time" min="0" step="0.25" inputmode="decimal" value="{{ form.labor_time or '' }}"></div>
+          <div class="form-row"><label class="form-label" for="labor_rate" id="laborRateLabel">Rate, if it was different (₱)</label>
+            <input type="number" id="labor_rate" name="labor_rate" min="0" step="0.01" inputmode="decimal" value="{{ form.labor_rate or '' }}" placeholder="{{ 'Standard rate' if has_labor_rate else 'If you were told' }}"
+                   data-standard="{{ labor_basis }}" data-blank="{{ 'Standard rate' if has_labor_rate else 'If you were told' }}">
+            <div class="form-hint" id="laborRateHint" hidden></div></div>
+        </div>
+        <div class="form-row" style="max-width:360px"><label class="form-label" for="labor_amount">Or the whole labor cost (₱)</label>
+          <input type="number" id="labor_amount" name="labor_amount" min="0" step="0.01" inputmode="decimal" value="{{ form.labor_amount or '' }}" placeholder="Only if you were given one amount"></div>
+      </div>
+      <div class="hq-section">
+        <div class="hq-head"><span class="hq-num"></span>
+          <div><div class="hq-title">Freight and other</div><div class="hq-sub">Only what belongs to this batch.</div></div>
+        </div>
+        <div class="form-grid cols-3">
+          <div class="form-row"><label class="form-label" for="freight_cost">Freight (₱)</label>
+            <input type="number" id="freight_cost" name="freight_cost" min="0" step="0.01" inputmode="decimal" value="{{ form.freight_cost or '' }}" placeholder="None"></div>
+          <div class="form-row"><label class="form-label" for="other_cost">Other cost (₱)</label>
+            <input type="number" id="other_cost" name="other_cost" min="0" step="0.01" inputmode="decimal" value="{{ form.other_cost or '' }}" placeholder="None"></div>
+          <div class="form-row"><label class="form-label" for="other_cost_note">What the other cost was for</label>
+            <input type="text" id="other_cost_note" name="other_cost_note" maxlength="200" value="{{ form.other_cost_note or '' }}"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wz-step" id="testStep" data-title="Testing"
            data-hint="When the sample was tested and when the result came back. Leave blank if this product is not lab-tested.">
     <div class="wz-body">
       <div class="form-grid cols-2">
@@ -78,7 +191,7 @@
     </div>
   </section>
 
-  <section class="wz-step" data-title="Final disposition"
+  <section class="wz-step" id="dispositionStep" data-title="Final disposition"
            data-hint="For the release of the finished product.">
     <div class="choice-grid cols-2" data-review-label="Final disposition">
       <label class="choice is-pass"><input type="radio" name="disposition" value="APPROVED" required data-autonext {{ 'checked' if form.disposition == 'APPROVED' }}>
@@ -90,7 +203,7 @@
     </div>
   </section>
 
-  <section class="wz-step" data-title="QA sign-off" data-hint="Name of the QA who decided, and when.">
+  <section class="wz-step" id="qaStep" data-title="QA sign-off" data-hint="Name of the QA who decided, and when.">
     <div class="wz-body">
       <div class="form-grid cols-2">
         <div class="form-row">
@@ -109,6 +222,23 @@
     </div>
   </section>
 
+  <section class="wz-step" id="leftoverStep" data-title="Leftover powder"
+           data-hint="Weigh the powder kept from the peel or pulp of this batch. Nothing kept? Leave it blank.">
+    <div class="wz-body">
+      <div class="form-grid cols-2">
+        {% for m in byproducts %}
+        {% set field = 'byproduct_%d'|format(m.id) %}
+        <div class="form-row">
+          <label class="form-label" for="{{ field }}">{{ m.name }} ({{ m.unit }})</label>
+          <input type="number" id="{{ field }}" name="{{ field }}" min="0" step="0.001" inputmode="decimal"
+                 data-byproduct="{{ m.name }}" data-unit="{{ m.unit }}" value="{{ form[field] or '' }}" placeholder="None">
+        </div>
+        {% endfor %}
+      </div>
+      <p class="form-hint">It joins the stock of that powder at no cost: {{ rec.title }} carries the whole cost of this batch.</p>
+    </div>
+  </section>
+
   <section class="wz-step" data-title="Check and save" data-review
            data-hint="Saving posts the batch to stock. This can only happen once.">
     <div class="wz-body">
@@ -121,37 +251,130 @@
 <script>
 (function () {
   var form = document.getElementById("finishForm");
-  var theo = {{ rec.theoretical_yield|float }};
-  var unit = {{ rec.unit|tojson }};
-  var product = {{ rec.product_name|tojson }};
-  var used = {{ used|tojson }};
+  var SIZES = {{ rec.sizes|tojson }}, LINES = {{ (rec.dispensing or [])|tojson }};
+  // {line: {product: how many per piece}} — packaging follows the pieces made.
+  var RATES = {{ rates|tojson }}, HONEY_LINES = {{ (honey.lines if honey else [])|tojson }};
   function esc(v) { var d = document.createElement("div"); d.textContent = v == null ? "" : String(v); return d.innerHTML; }
-  var yieldEl = document.getElementById("actual_yield");
+  function num(el) { var v = el ? parseFloat(el.value) : NaN; return isNaN(v) ? 0 : v; }
+  function round3(n) { return Math.round(n * 1000) / 1000; }
+  function made(pid) { return num(form.querySelector('[data-size="' + pid + '"]')); }
+  function honeyKg() {
+    var kg = 0;
+    form.querySelectorAll("[data-honey]").forEach(function (el) { kg += num(el); });
+    return round3(kg);
+  }
+  // What a line takes from stock: honey is the sum of its containers.
+  function usedOf(i) {
+    if (HONEY_LINES.indexOf(i) !== -1) return HONEY_LINES[0] === i ? honeyKg() : 0;
+    return num(form.querySelector('[data-used="' + i + '"]'));
+  }
+  // The same sum as default_used() on the server: an item on several lines
+  // (more than one batch no.) is rounded once and fills its lines in order.
+  function followPieces() {
+    var groups = {};
+    Object.keys(RATES).forEach(function (i) {
+      var id = LINES[i].material_id;
+      (groups[id] = groups[id] || []).push(i);
+    });
+    function boxOf(i) { return form.querySelector('[data-used="' + i + '"]'); }
+    function touched(i) { var el = boxOf(i); return !el || el.hasAttribute("data-touched"); }
+    function fill(lines, left) {
+      var out = {};
+      lines.forEach(function (i, n) {
+        out[i] = n === lines.length - 1 ? left : round3(Math.min(left, LINES[i].theoretical_qty || 0));
+        left = round3(left - out[i]);
+      });
+      return out;
+    }
+    Object.keys(groups).forEach(function (id) {
+      var lines = groups[id], total = 0;
+      lines.forEach(function (i) {
+        Object.keys(RATES[i]).forEach(function (pid) { total += RATES[i][pid] * made(pid); });
+      });
+      total = round3(total);
+      if (/^(pc|pcs|pieces?)$/i.test((LINES[lines[0]].unit || "").trim())) total = Math.ceil(total - 1e-9);
+      var share = fill(lines, total), free = lines.filter(function (i) { return !touched(i); });
+      // A line typed by hand keeps its amount; what it took less than its
+      // share goes to the others, and what broke is on top of it.
+      lines.forEach(function (i) { if (touched(i)) total -= Math.min(num(boxOf(i)), share[i]); });
+      if (free.length < lines.length) share = fill(free, round3(total));
+      free.forEach(function (i) { boxOf(i).value = share[i]; });
+    });
+  }
   function disposition() { return (form.querySelector("[name=disposition]:checked") || {}).value || ""; }
   function sync() {
-    var y = parseFloat(yieldEl.value);
-    document.getElementById("yieldPct").textContent = isNaN(y) || !theo ? "" :
-      Math.round(y / theo * 1000) / 10 + "% of the theoretical yield";
+    followPieces();
+    form.querySelectorAll("[data-size]").forEach(function (el) {
+      var plan = parseFloat(el.getAttribute("data-planned")) || 0;
+      el.closest(".form-row").querySelector("[data-pct]").textContent = el.value === "" || !plan ? "" :
+        " · " + Math.round(num(el) / plan * 1000) / 10 + "% made";
+    });
+    var honeyTally = document.getElementById("honeyTally");
+    if (honeyTally) honeyTally.innerHTML = "<span>Honey used by this batch</span><b>" + honeyKg() + " kg</b>";
+    var basis = (form.querySelector("[name=labor_basis]:checked") || {}).value;
+    document.getElementById("laborTimeRow").hidden = basis === "batch";
+    document.getElementById("labor_time").disabled = basis === "batch";
+    document.getElementById("laborTimeLabel").textContent = basis === "hour" ? "Hours each worked" : "Days each worked";
+    // The standard rate only fits the way it is counted.
+    var rate = document.getElementById("labor_rate"), other = basis !== rate.getAttribute("data-standard");
+    var per = { hour: "per person per hour", day: "per person per day", batch: "for the whole batch" }[basis] || "";
+    document.getElementById("laborRateLabel").textContent = other ? "Rate " + per + " (₱)" : "Rate, if it was different (₱)";
+    rate.placeholder = other ? "Needed, or the whole cost" : rate.getAttribute("data-blank");
+    var hint = document.getElementById("laborRateHint");
+    hint.hidden = !other;
+    hint.textContent = other ? "There is no standard rate counted this way." : "";
     var bad = disposition() === "DISAPPROVED";
     document.getElementById("remarks").required = bad;
     document.getElementById("remarksReq").style.display = bad ? "" : "none";
     var out = [];
-    var amount = (isNaN(y) ? 0 : y) + " " + esc(unit);
-    if (disposition() === "APPROVED") out.push("<dt>" + esc(product) + "</dt><dd>+ " + amount + " to finished goods</dd>");
-    else if (bad) out.push("<dt>" + esc(product) + "</dt><dd>Nothing added — " + amount + " logged as damage</dd>");
-    used.forEach(function (l) {
-      out.push("<dt>" + esc(l.ingredient) + "</dt><dd>&minus; " + (Math.round(l.theoretical_qty * 1000) / 1000) + " " + esc(l.unit || "") + " used</dd>");
+    SIZES.forEach(function (o) {
+      var amount = made(o.product_id) + " " + esc(o.unit);
+      if (disposition() === "APPROVED") out.push("<dt>" + esc(o.product_name) + "</dt><dd>+ " + amount + " to finished goods</dd>");
+      else if (bad) out.push("<dt>" + esc(o.product_name) + "</dt><dd>Nothing added — " + amount + " logged as damage</dd>");
+    });
+    LINES.forEach(function (l, i) {
+      if (l.material_id && usedOf(i) > 0) out.push("<dt>" + esc(l.ingredient) + "</dt><dd>&minus; " + round3(usedOf(i)) + " " + esc(l.unit || "") + " used</dd>");
+    });
+    form.querySelectorAll("[data-byproduct]").forEach(function (el) {
+      if (parseFloat(el.value) > 0) out.push("<dt>" + esc(el.getAttribute("data-byproduct")) + "</dt><dd>+ " +
+        esc(el.value) + " " + esc(el.getAttribute("data-unit")) + " kept, at no cost</dd>");
     });
     document.getElementById("stockEffect").innerHTML = out.join("");
   }
-  form.addEventListener("input", sync);
+  // Tells the server which packaging lines were typed by hand (0 or 1).
+  function sendTouched() {
+    form.querySelectorAll("[data-typed]").forEach(function (el) {
+      var box = form.querySelector('[data-used="' + el.getAttribute("data-typed") + '"]');
+      el.value = box.hasAttribute("data-touched") ? "1" : "0";
+    });
+  }
+  sendTouched();
+  form.addEventListener("input", function (e) {
+    if (e.target.hasAttribute("data-used")) e.target.setAttribute("data-touched", "");
+    sendTouched();
+    sync();
+  });
   form.addEventListener("change", sync);
   sync();
-  var steps = form.querySelectorAll(".wz-step");
-  steps[3].reviewHtml = function () {
+  document.getElementById("costStep").addEventListener("wz:validate", function (e) {
+    var people = document.getElementById("labor_workers").value, time = document.getElementById("labor_time");
+    var rate = document.getElementById("labor_rate"), amount = document.getElementById("labor_amount");
+    var basis = (form.querySelector("[name=labor_basis]:checked") || {}).value;
+    var message = "";
+    if (basis !== rate.getAttribute("data-standard") && !rate.value && !amount.value &&
+        (basis === "batch" || people || time.value))
+      message = "Enter the rate, or the whole labor cost.";
+    else if (!time.disabled && !amount.value &&
+        (people || time.value || document.getElementById("labor_rate").value) && !(people && time.value))
+      message = "Enter how many people worked and for how long.";
+    else if (num(document.getElementById("other_cost")) > 0 && !document.getElementById("other_cost_note").value.trim())
+      message = "Say what the other cost was for.";
+    if (message) { e.preventDefault(); e.detail.message = message; }
+  });
+  document.getElementById("dispositionStep").reviewHtml = function () {
     return disposition() ? "<dt>Final disposition</dt><dd>" + esc(disposition()) + "</dd>" : "";
   };
-  steps[2].addEventListener("wz:validate", function (e) {
+  document.getElementById("testStep").addEventListener("wz:validate", function (e) {
     var t = document.getElementById("test_date").value, r = document.getElementById("test_result_date").value;
     if (t && r && r < t) { e.preventDefault(); e.detail.message = "The test result date cannot be before the test date."; }
   });

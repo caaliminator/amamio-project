@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Packing Monitor{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Packing Monitor</h1>
+    <p class="page-sub">What is packed and what is not yet, and who packed the most.</p>
+  </div>
+</div>
+
+{# One row of filters, above everything they affect. #}
+<form method="get" class="toolbar cost-filters">
+  <div class="flex gap-sm wrap">
+    <input type="date" name="from" value="{{ date_from }}" aria-label="From">
+    <input type="date" name="to" value="{{ date_to }}" aria-label="To">
+    <select name="channel" aria-label="Platform">
+      <option value="">All platforms</option>
+      {% for c in channels %}<option {{ 'selected' if c == channel }}>{{ c }}</option>{% endfor %}
+    </select>
+    <button class="btn btn-ghost btn-sm" type="submit">Show</button>
+  </div>
+  <div class="seg" aria-label="Quick dates">
+    {% for key, label in periods %}<a href="{{ url_for('packing_monitor.index', period=key, channel=channel or none) }}" class="{{ 'is-active' if key == period }}">{{ label }}</a>{% endfor %}
+  </div>
+</form>
+
+{% set t = m.total %}
+<div class="figures mb">
+  <div class="figure"><div class="figure-label">Ordered</div><div class="figure-value">{{ t.ordered|qty }}<small>items</small></div></div>
+  <div class="figure is-good"><div class="figure-label">Packed</div><div class="figure-value">{{ t.packed|qty }}<small>{{ t.percent ~ '%' if t.percent is not none }}</small></div></div>
+  <div class="figure"><div class="figure-label">Not yet packed</div><div class="figure-value">{{ t.not_packed|qty }}<small>items</small></div></div>
+  <div class="figure {{ 'is-bad' if m.overdue_ever }}"><div class="figure-label">Overdue requests</div><div class="figure-value">{{ m.overdue_ever }}<small>any date</small></div></div>
+  <div class="figure"><div class="figure-label">Packed without a request</div><div class="figure-value">{{ t.unlinked|qty }}<small>items</small></div></div>
+</div>
+<p class="muted small mb">Ordered, packed and not yet packed are of the packing requests made in these dates, whenever they were packed.{% if t.extra %} {{ t.extra|qty }} more were packed on top of the orders.{% endif %}{% if t.for_orders %} {{ t.for_orders|qty }} were packed for sales orders.{% endif %}</p>
+
+<div class="cost-charts mb">
+  <div class="card">
+    <div class="card-title">Packed and not yet packed, per platform</div>
+    {% if state_chart %}
+    <div class="legend">{% for s, c in state_colors.items() %}<span><i style="background:{{ c }}"></i>{{ s }}</span>{% endfor %}</div>
+    <div class="chart">{{ state_chart }}</div>
+    {% else %}<p class="muted">No packing requests in these dates.</p>{% endif %}
+    <div class="table-wrap mt"><table class="table" data-no-filter data-no-paginate>
+      <thead><tr><th>Platform</th><th>Team</th><th class="num">Requests</th><th class="num">Ordered</th><th class="num">Packed</th><th class="num">Not yet packed</th><th class="num">Overdue</th><th class="num">Without a request</th></tr></thead>
+      <tbody>{% for r in m.per_channel %}<tr><td>{{ r.channel }}</td><td>{{ r.team or 'No team' }}</td><td class="num">{{ r.requests }}</td><td class="num">{{ r.ordered|qty }}</td><td class="num">{{ r.packed|qty }}</td><td class="num">{{ r.not_packed|qty }}</td><td class="num {{ 'num-bad' if r.overdue }}">{{ r.overdue or '—' }}</td><td class="num">{{ r.unlinked|qty }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div>
+  <div class="card">
+    <div class="card-title">Pieces packed per {{ 'week' if weekly else 'day' }}, by platform</div>
+    {% if day_series %}
+    <div class="legend">{% for s in day_series %}<span><i style="background:{{ colors[s] }}"></i>{{ s }}</span>{% endfor %}</div>
+    <div class="chart">{{ day_chart }}</div>
+    <div class="table-wrap mt"><table class="table" data-no-filter>
+      <thead><tr><th>{{ 'Week from' if weekly else 'Day' }}</th>{% for s in day_series %}<th class="num">{{ s }}</th>{% endfor %}<th class="num">Total</th></tr></thead>
+      <tbody>{% for d in days|reverse if d.net %}<tr><td>{{ d.label }}</td>{% for s in day_series %}<td class="num">{{ d.by_platform[s]|qty if s in d.by_platform else '—' }}</td>{% endfor %}<td class="num">{{ d.net|qty }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="muted">Nothing was packed in these dates.</p>{% endif %}
+  </div>
+</div>
+
+<div class="card mb">
+  <div class="card-title">Who packed the most</div>
+  {% if packers %}
+  {{ packer_chart }}
+    <div class="table-wrap mt"><table class="table" data-no-filter>
+      <thead><tr><th>Packer</th><th class="num">Items packed</th><th class="num">Runs</th><th class="num">Assisted</th><th>Platforms</th></tr></thead>
+      <tbody>{% for p in packers %}<tr><td>{{ p.name }}</td><td class="num">{{ p.qty|qty }}</td><td class="num">{{ p.runs }}</td><td class="num">{% if p.assisted %}{{ p.assisted }}<span class="cell-sub">{{ p.assisted_qty|qty }} items</span>{% else %}—{% endif %}</td><td class="wrap">{{ p.channels or '—' }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  <p class="muted small mt-sm">Good pieces of packed and sent runs, counted for the main packer. Assisted runs are shown beside it and are not added to anyone's total.</p>
+  {% else %}<p class="muted">Nothing was packed in these dates.</p>{% endif %}
+</div>
+
+<div class="card mb">
+  <div class="card-title">Per request</div>
+  {% if m.requests %}
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>Request</th><th>Platform</th><th>Needed by</th><th>Progress</th><th class="num">Ordered</th><th class="num">Not yet packed</th><th>Status</th></tr></thead>
+    <tbody>{% for r in m.requests %}<tr>
+      <td class="wrap">{% if can('packing_requests') %}<a class="code" href="{{ url_for('packing_requests.detail', request_id=r.id) }}">{{ r.request_no }}</a>{% else %}{{ r.request_no }}{% endif %}{% if r.order_refs %}<span class="cell-sub">{{ r.order_refs }}</span>{% endif %}</td>
+      <td>{{ r.channel }}<span class="cell-sub">{{ r.team_name }}</span></td>
+      <td>{{ r.needed_by|longdate }}{% if r.progress.overdue %}<span class="cell-sub num-bad">Overdue</span>{% endif %}</td>
+      <td class="pk-progress">{% if r.progress.ordered %}<span class="bar-track"><span class="bar-fill" style="width:{{ r.progress.percent }}%"></span></span><span class="cell-sub">{{ r.progress.packed|qty }} packed, {{ r.progress.percent }}%</span>{% else %}—{% endif %}</td>
+      <td class="num">{{ r.progress.ordered|qty }}</td><td class="num">{{ r.progress.not_packed|qty }}</td><td>{{ r.status }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="muted">No packing requests in these dates.</p>{% endif %}
+</div>
+
+{% if m.per_product %}
+<div class="card">
+  <div class="card-title">Per product</div>
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>Product</th><th class="num">Ordered</th><th class="num">Packed</th><th class="num">Not yet packed</th></tr></thead>
+    <tbody>{% for p in m.per_product %}<tr><td class="wrap">{{ p.name }}</td><td class="num">{{ p.ordered|qty(p.unit) }}</td><td class="num">{{ p.packed|qty }}</td><td class="num">{{ p.not_packed|qty }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endif %}
+{% endblock %}

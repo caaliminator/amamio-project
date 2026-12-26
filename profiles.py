@@ -18,7 +18,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 import db
 import security
-from services import today_iso
+from services import check_day, today_iso
 
 GENDERS = ["Male", "Female", "Prefer not to say"]
 SUFFIXES = ["", "Jr.", "Sr.", "II", "III", "IV"]
@@ -27,7 +27,7 @@ TEXT_FIELDS = ("first_name", "middle_name", "last_name", "suffix", "position",
                "gender", "birthdate", "employee_no", "date_hired", "phone",
                "email", "address", "emergency_contact")
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
-IMAGE_FORMATS = {"PNG", "JPEG", "WEBP", "GIF", "BMP"}
+IMAGE_FORMATS = {"PNG", "JPEG", "MPO", "WEBP", "GIF", "BMP"}
 KINDS = ("photo", "signature")
 
 
@@ -221,6 +221,8 @@ def save_image(user, kind, upload):
     try:
         img = Image.open(BytesIO(data))
         img.load()
+    except Image.DecompressionBombError:
+        return None, "The picture is too large. Use one of at most 100 megapixels."
     except (UnidentifiedImageError, OSError, ValueError):
         return None, "That file isn't a picture. Use a PNG or JPG."
     if img.format not in IMAGE_FORMATS:
@@ -320,8 +322,8 @@ def remove_image(user, kind):
 
 
 # --- The profile form ----------------------------------------------------------
-def clean_profile(form):
-    """Check the profile fields.  Returns (values to store, error)."""
+def clean_profile(form, user=None):
+    """Check the profile fields of ``user``.  Returns (values to store, error)."""
     values = {k: (form.get(k) or "").strip() for k in TEXT_FIELDS}
     if not values["first_name"] or not values["last_name"]:
         return None, "First name and last name are required."
@@ -329,8 +331,19 @@ def clean_profile(form):
         return None, "Choose a gender from the list."
     if values["suffix"] not in SUFFIXES:
         values["suffix"] = values["suffix"][:10]
-    if values["birthdate"] and values["birthdate"] >= today_iso():
+    values["birthdate"], err = check_day(values["birthdate"], "the birthdate", past=True, oldest="1900-01-01")
+    if err:
+        return None, err
+    if values["birthdate"] == today_iso():
         return None, "The birthdate must be in the past."
+    values["date_hired"], err = check_day(values["date_hired"], "the date hired", oldest="1950-01-01")
+    if err:
+        return None, err
     values["name"] = full_name(values["first_name"], values["middle_name"],
                                values["last_name"], values["suffix"])
+    # Forms find the e-signature by name.  (Two who have the same name since
+    # before can still be corrected.)
+    same = find_user(name=values["name"])
+    if user and same and same["id"] != user["id"] and _norm(values["name"]) != _norm(user.get("name")):
+        return None, "%s is the name of another account. Add the middle name or a suffix." % values["name"]
     return values, None

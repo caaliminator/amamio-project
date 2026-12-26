@@ -26,8 +26,8 @@
           {% for group, items in products|groupby('product_group', default='Others') %}
           <optgroup label="{{ group or 'Others' }}">
             {% for p in items %}
-            <option value="{{ p.id }}" data-unit="{{ p.unit or '' }}" data-stock="{{ p.stock_qty or 0 }}"
-                    {{ 'selected' if form.product_id|string == p.id|string }}>{{ p.name }}</option>
+            <option value="{{ p.id }}" data-unit="{{ p.unit or '' }}" data-stock="{{ p.stock_qty or 0 }}"{{ ' data-in-only' if p.in_only }}{{ ' data-measured' if p.measured }}
+                    {{ 'selected' if form.product_id|string == p.id|string }}>{{ p.label }}</option>
             {% endfor %}
           </optgroup>
           {% endfor %}
@@ -99,9 +99,24 @@
     var o = select.options[select.selectedIndex];
     if (!o || !o.value) return null;
     return { name: o.textContent.trim(), unit: o.getAttribute("data-unit") || "",
-             stock: parseFloat(o.getAttribute("data-stock")) || 0 };
+             stock: parseFloat(o.getAttribute("data-stock")) || 0, measured: o.hasAttribute("data-measured") };
+  }
+  // Archived products with nothing left can come back IN, but not go OUT.
+  // They leave the list (hiding an option isn't enough on every device).
+  var inOnly = Array.prototype.map.call(select.querySelectorAll("[data-in-only]"), function (o) {
+    return { option: o, group: o.parentNode, before: o.nextElementSibling };
+  }).reverse();
+  function offer(d) {
+    inOnly.forEach(function (x) {
+      if (d === "OUT") {
+        if (x.option.selected) select.value = "";
+        x.option.remove();
+      } else if (!x.option.parentNode) x.group.insertBefore(x.option, x.before);
+      x.group.hidden = !x.group.children.length;
+    });
   }
   function sync() {
+    offer(val("direction"));
     var d = val("direction"), it = item();
     ["IN", "OUT"].forEach(function (k) {
       var on = d === k;
@@ -113,6 +128,9 @@
     var unit = it ? it.unit : "unit";
     document.getElementById("qtyUnit").textContent = unit || "unit";
     document.getElementById("stockInfo").textContent = it ? "In stock: " + n(it.stock) + " " + unit : " ";
+    // Goods counted by the piece: whole ones only, unless part of one is left to issue.
+    var part = it && (it.measured || (d === "OUT" && n(it.stock) % 1 !== 0));
+    document.getElementById("qty").step = document.getElementById("qty").min = part ? "0.001" : "1";
     var q = parseFloat(document.getElementById("qty").value) || 0;
     document.getElementById("qtyHint").textContent = it
       ? "In stock now: " + n(it.stock) + " " + unit + (q > 0 ? " → after this: " + n(d === "OUT" ? it.stock - q : it.stock + q) + " " + unit : "")

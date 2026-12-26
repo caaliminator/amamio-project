@@ -1,82 +1,187 @@
 {% extends "base.html" %}
-{% block title %}BOM · {{ product.name }}{% endblock %}
+{% block title %}Recipe · {{ product.name }}{% endblock %}
 {% block content %}
-<div class="flex gap mb" style="justify-content: space-between; flex-wrap: wrap;">
+<style>
+  .rc-rows { display: grid; gap: 8px; }
+  .rc-row { display: grid; gap: 8px; align-items: center; grid-template-columns: minmax(180px, 2.4fr) minmax(90px, 1fr) minmax(90px, .8fr) minmax(150px, 1.2fr) 32px; }
+  .rc-row.is-pack { grid-template-columns: minmax(180px, 2.4fr) minmax(90px, 1fr) minmax(90px, 3fr) 32px; }
+  .rc-row.is-ask [name="i_qty"], .rc-row.is-ask [name="i_unit"] { visibility: hidden; }
+  @media (max-width: 720px) {
+    .rc-row, .rc-row.is-pack { grid-template-columns: 1fr 1fr 32px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-xs); }
+    .rc-row > :first-child { grid-column: 1 / -1; }
+    .rc-row [name="i_unit"] { grid-column: span 2; }
+    .rc-row [name="i_when"] { grid-column: span 2; }
+    .rc-row.is-ask [name="i_qty"], .rc-row.is-ask [name="i_unit"] { display: none; }
+  }
+</style>
+{% set unit = product.unit or 'piece' %}
+<a class="back-link" href="{{ url_for('catalog.index') }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Products &amp; Recipes</span></a>
+<div class="record-head">
   <div>
-    <h1 class="page-title" style="margin: 0;">Bill of Materials</h1>
-    <p class="muted" style="margin: 4px 0 0;">
-      {{ product.name }}{% if product.variant %} · {{ product.variant }}{% endif %}
-      {% if product.sku %} · SKU {{ product.sku }}{% endif %}
-    </p>
+    <div class="record-code">{{ product.sku or 'Recipe' }}</div>
+    <h1 class="record-title">{{ product.name }}</h1>
   </div>
-  <a class="btn btn-ghost btn-back" href="{{ url_for('catalog.index') }}">{{ icon('arrow-left', 15) }} Back to catalog</a>
+  {% if not active %}<span class="badge badge-muted">Archived</span>{% else %}<a class="btn btn-ghost btn-sm" href="{{ url_for('catalog.materials') }}">Materials and their costs</a>{% endif %}
 </div>
 
-<div class="grid grid-2">
-  <div class="card">
-    <div class="card-title">Recipe — per 1 {{ product.unit or 'unit' }}</div>
-    {% if lines %}
-    <div class="table-wrap">
-      <table class="table">
-        <thead>
-          <tr>
-            <th>Material</th><th>Category</th>
-            <th class="text-right">Qty / unit</th><th>Unit</th>
-            <th class="text-right">Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for l in lines %}
-          <tr>
-            <td>{{ l.material_name }}</td>
-            <td>{% if l.category %}<span class="badge badge-muted">{{ l.category }}</span>{% endif %}</td>
-            <td class="text-right">{{ '%g'|format(l.qty_per_unit|float) }}</td>
-            <td>{{ l.unit }}</td>
-            <td class="text-right">
-              <form method="post" data-confirm="Remove this material from the recipe?"
-                    action="{{ url_for('catalog.bom_remove', bom_id=l.id) }}"
-                    style="display:inline;">
-                <button class="btn btn-danger btn-sm" type="submit">Remove</button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+{% if not active %}
+<div class="card mb">
+  <p>This product is no longer made, so its recipe can't be changed.</p>
+  {% if is_admin %}
+  <form method="post" action="{{ url_for('catalog.restore', product_id=product.id) }}">
+    <button class="btn btn-primary btn-sm" type="submit">Restore this product</button>
+  </form>
+  {% endif %}
+</div>
+{% else %}
+<form method="post" id="recipeForm">
+  <div class="card mb">
+    <div class="form-row">
+      <label class="form-label" for="recipe_yield">One batch makes <span class="req">*</span></label>
+      <div class="big-field">
+        <input type="number" id="recipe_yield" name="recipe_yield" min="1" step="1" required inputmode="numeric" value="{{ shown.makes }}" placeholder="e.g. 83">
+        <span class="unit">{{ unit }}</span>
+      </div>
+      <div class="form-hint">Measure one batch as you make it. The system works out bigger and smaller batches from it.</div>
     </div>
-    {% else %}
-    <p class="muted">No components defined yet. Add materials on the right to
-      build this product's recipe.</p>
-    {% endif %}
   </div>
 
-  <div class="card">
-    <div class="card-title">Add / update component</div>
-    {% if available %}
-    <form class="form" method="post"
-          action="{{ url_for('catalog.product_bom', product_id=product.id) }}">
-      <div class="form-row">
-        <label class="form-label" for="material_id">Material</label>
-        <select id="material_id" name="material_id" required>
-          <option value="" disabled selected>Choose a material…</option>
-          {% for m in available %}
-          <option value="{{ m.id }}">{{ m.name }} ({{ m.unit or 'pc' }}, {{ m.category }}){% if m.id in used_ids %} · in recipe{% endif %}</option>
-          {% endfor %}
-        </select>
-        <p class="muted" style="margin-top:6px;">Picking a material already in the
-          recipe updates its quantity.</p>
-      </div>
-      <div class="form-row">
-        <label class="form-label" for="qty_per_unit">Quantity per unit</label>
-        <input id="qty_per_unit" name="qty_per_unit" type="number"
-               step="any" min="0" required placeholder="e.g. 0.1">
-      </div>
-      <button class="btn btn-primary" type="submit">Save component</button>
-    </form>
-    {% else %}
-    <p class="muted">No materials exist yet.
-      <a href="{{ url_for('catalog.materials') }}">Create materials</a> first.</p>
-    {% endif %}
+  <div class="card mb">
+    <div class="card-title">What goes into that batch</div>
+    <div class="rc-rows" id="ingredients"></div>
+    <button type="button" class="add-line mt-sm" id="addIngredient">{{ icon('plus', 15) }} Add an ingredient</button>
+    <div class="form-hint">A box or sack is counted with what receiving found in the latest accepted delivery. Honey in liters is turned into kilos.</div>
   </div>
+
+  <div class="card mb">
+    <div class="card-title">Packaging of one {{ unit }}</div>
+    <div class="rc-rows" id="packaging"></div>
+    <button type="button" class="add-line mt-sm" id="addPackaging">{{ icon('plus', 15) }} Add packaging</button>
+    <div class="form-hint">This is the usual packaging. It can be changed for each batch when the batch starts.</div>
+  </div>
+
+  <div class="card mb">
+    <div class="form-row">
+      <label class="form-label" for="recipe_note">Notes</label>
+      <textarea id="recipe_note" name="recipe_note" rows="3" maxlength="600">{{ shown.note }}</textarea>
+    </div>
+    <button class="btn btn-primary" type="submit">Save recipe</button>
+  </div>
+</form>
+{% endif %}
+
+{% if rows %}
+<div class="card">
+  <div class="card-title">What one {{ unit }} takes</div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>Material</th><th class="text-right">For one {{ unit }}</th><th class="text-right">In stock</th></tr></thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td>{{ r.material_name }}{% if r.source %}<div class="muted small">{{ r.source }}</div>{% endif %}</td>
+          <td class="text-right">{% if r.qty_per_unit is none %}<span class="badge badge-warn">amount needed</span>{% else %}{{ 'about ' if r.ask }}{{ ('%.4g'|format(r.qty_per_unit)) }} {{ r.unit }}{% endif %}</td>
+          <td class="text-right">{{ r.on_hand|qty(r.unit) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if not active and product.recipe_note %}<p class="muted small mt">{{ product.recipe_note }}</p>{% endif %}
 </div>
+{% elif not active %}
+<div class="card"><p class="muted">No recipe was saved for this product.</p></div>
+{% endif %}
+
+{% if active %}
+<template id="ingredientTpl">
+  <div class="rc-row" data-row>
+    <select name="i_material_id" aria-label="Ingredient">
+      <option value="">Choose an ingredient…</option>
+      {% for m in materials if m.group != 'packaging' %}<option value="{{ m.id }}">{{ m.name }}</option>{% endfor %}
+    </select>
+    <input type="number" name="i_qty" min="0" step="any" inputmode="decimal" placeholder="Amount" aria-label="Amount for one batch">
+    <select name="i_unit" aria-label="Unit"></select>
+    <select name="i_when" aria-label="When it is measured">
+      <option value="">Fixed amount</option>
+      <option value="ask">Weighed at the start</option>
+    </select>
+    <button type="button" class="line-remove" data-remove aria-label="Remove this ingredient">&times;</button>
+  </div>
+</template>
+<template id="packagingTpl">
+  <div class="rc-row is-pack" data-row>
+    <select name="p_material_id" aria-label="Packaging">
+      <option value="">Choose the packaging…</option>
+      {% for m in materials if m.group == 'packaging' %}<option value="{{ m.id }}">{{ m.name }}</option>{% endfor %}
+    </select>
+    <input type="number" name="p_qty" min="0" step="any" inputmode="decimal" placeholder="How many" aria-label="How many for one {{ unit }}">
+    <span class="muted small" data-unit></span>
+    <button type="button" class="line-remove" data-remove aria-label="Remove this packaging">&times;</button>
+  </div>
+</template>
+<script>
+(function () {
+  var UNITS = { {% for m in materials %}{{ m.id|string|tojson }}: {{ m.units|tojson }}{{ ',' if not loop.last }}{% endfor %} };
+  var LINES = {{ shown.lines|tojson }};
+  var ingredients = document.getElementById("ingredients"), packaging = document.getElementById("packaging");
+  // A packaging material measured for the whole batch stays with the ingredients.
+  function choose(select, id) {
+    select.value = id || "";
+    if (id && select.value !== String(id)) {
+      var other = document.querySelector("#" + (select.name === "i_material_id" ? "packagingTpl" : "ingredientTpl"))
+        .content.querySelector('option[value="' + id + '"]');
+      if (other) { select.appendChild(other.cloneNode(true)); select.value = String(id); }
+    }
+  }
+  function fillUnits(row, wanted) {
+    var select = row.querySelector("[name=i_unit]");
+    var units = UNITS[row.querySelector("[name=i_material_id]").value] || [""];
+    select.innerHTML = "";
+    units.forEach(function (u, i) {
+      var o = document.createElement("option");
+      o.value = i ? u : "";              // "" = the unit it is stocked in
+      o.textContent = u || "unit";
+      select.appendChild(o);
+    });
+    select.value = wanted || "";
+    if (select.selectedIndex < 0) select.selectedIndex = 0;
+  }
+  function syncAsk(row) {
+    row.classList.toggle("is-ask", row.querySelector("[name=i_when]").value === "ask");
+  }
+  function add(line) {
+    line = line || {};
+    var pack = line.per_piece;
+    var row = document.getElementById(pack ? "packagingTpl" : "ingredientTpl").content.firstElementChild.cloneNode(true);
+    choose(row.querySelector("select"), line.material_id);
+    row.querySelector("input").value = line.qty || (pack && !line.material_id ? "1" : "");
+    if (pack) {
+      row.querySelector("[data-unit]").textContent = (UNITS[line.material_id] || [""])[0];
+    } else {
+      fillUnits(row, line.unit);
+      row.querySelector("[name=i_when]").value = line.ask ? "ask" : "";
+      syncAsk(row);
+    }
+    (pack ? packaging : ingredients).appendChild(row);
+    return row;
+  }
+  LINES.forEach(add);
+  if (!ingredients.children.length) add();
+  document.getElementById("addIngredient").addEventListener("click", function () { add().querySelector("select").focus(); });
+  document.getElementById("addPackaging").addEventListener("click", function () { add({ per_piece: true }).querySelector("select").focus(); });
+  document.getElementById("recipeForm").addEventListener("change", function (e) {
+    var row = e.target.closest("[data-row]");
+    if (!row) return;
+    if (e.target.name === "i_material_id") fillUnits(row);
+    if (e.target.name === "i_when") syncAsk(row);
+    if (e.target.name === "p_material_id") row.querySelector("[data-unit]").textContent = (UNITS[e.target.value] || [""])[0];
+  });
+  document.getElementById("recipeForm").addEventListener("click", function (e) {
+    var button = e.target.closest("[data-remove]");
+    if (button) button.closest("[data-row]").remove();
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}

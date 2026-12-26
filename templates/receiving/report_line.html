@@ -5,8 +5,10 @@
 <div class="toolbar no-print">
   <a class="back-link" style="margin:0" href="{{ back }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Receiving &amp; Inspection Report</span></a>
   <div class="flex gap-sm wrap">
+    {% if can('receiving') %}
     <a class="btn btn-ghost btn-sm" href="{{ url_for('receiving.batch', batch_id=r.batch_id) }}">Delivery {{ r.mrr_no }}</a>
     <a class="btn btn-ghost btn-sm" href="{{ url_for('receiving.mrr', batch_id=r.batch_id) }}">Receiving report (MRR)</a>
+    {% endif %}
     <button class="btn btn-primary" type="button" onclick="window.print()">{{ icon('printer', 15) }} Print</button>
   </div>
 </div>
@@ -14,7 +16,7 @@
 {% call doc('Receiving and Inspection Record', no=r.mrr_no, status=r.acceptance,
             subtitle=r.material_name ~ ((' · lot ' ~ r.lot_no) if r.lot_no else ''),
             meta=[('Date received', r.received_date|longdate), ('Supplier', r.supplier_name),
-                  ('PO / DR No.', r.po_dr), ('Quantity received', r.qty|qty(r.unit) ~ ' · ' ~ r.boxes ~ ' box' ~ ('es' if r.boxes != 1 else ''))]) %}
+                  ('PO / DR No.', r.po_dr), ('Quantity received', r.qty|qty(r.unit) ~ ' · ' ~ r.boxes ~ ((' container' ~ ('s' if r.boxes != 1 else '')) if r.containers else (' box' ~ ('es' if r.boxes != 1 else ''))))]) %}
 
   {{ doc_h('A. Material received') }}
   {{ doc_fields([('Raw material', r.material_name), ('Lot / batch No.', r.lot_no), ('Expiry / best before', r.expiry_date|longdate),
@@ -27,21 +29,23 @@
   <div class="doc-section-head"><h3>C. Result</h3></div>
   <div class="doc-meta" style="--cols:4;margin-top:10px">
     <div><span>Usable (accepted)</span><b>{{ r.good_qty|qty(r.unit) }}</b></div>
+    {% if r.held_qty %}<div><span>On hold, not in stock</span><b>{{ r.held_qty|qty(r.unit) }}</b></div>{% endif %}
+    {% if r.rejected_qty %}<div><span>Rejected</span><b>{{ r.rejected_qty|qty(r.unit) }}</b></div>{% endif %}
     <div><span>Can't be used</span><b>{{ r.unusable_qty|qty(r.unit) }}</b></div>
     <div><span>Damaged</span><b>{{ r.damaged_qty|qty(r.unit) }}</b></div>
-    <div><span>Not inspected yet</span><b>{{ r.pending }} box{{ 'es' if r.pending != 1 }}</b></div>
+    <div><span>Not inspected yet</span><b>{{ r.pending }} {{ ('container' ~ ('s' if r.pending != 1 else '')) if r.containers else ('box' ~ ('es' if r.pending != 1 else '')) }}</b></div>
   </div>
 
-  {{ doc_h('D. Box by box') }}
+  {{ doc_h('D. Container by container' if r.containers else 'D. Box by box') }}
   <table class="doc-table">
     <thead><tr>
-      <th>Box</th><th class="num">Qty</th><th>Status</th><th class="num">Usable</th><th class="num">Can't use</th>
+      <th>{{ 'Container' if r.containers else 'Box' }}</th><th class="num">Qty</th><th>Status</th><th class="num">Usable</th><th class="num">Can't use</th>
       <th class="num">Damaged</th><th>Inspected by</th><th>Inspection No.</th>
     </tr></thead>
     <tbody>
       {% for b in r.box_list %}
       <tr>
-        <td class="nowrap"><a href="{{ url_for('receiving.box', box_id=b.id) }}">{{ b.box_code }}</a></td>
+        <td class="nowrap">{% if not b.container %}<a href="{{ url_for('receiving.box', box_id=b.id) }}">{{ b.box_code }}</a>{% elif can('honey') %}<a href="{{ url_for('honey.container', container_id=b.id) }}">{{ b.box_code }}</a>{% else %}{{ b.box_code }}{% endif %}</td>
         <td class="num">{{ b.declared_qty|qty(b.unit) }}</td>
         <td><b>{{ b.acceptance_status or b.status }}</b>{% if b.ncr_no %}<span class="sub-line">{{ b.ncr_no }} · {{ b.ncr_status }}</span>{% endif %}</td>
         <td class="num">{{ b.good_qty|qty if b.checked_at else '' }}</td>
@@ -53,7 +57,7 @@
       {% endfor %}
     </tbody>
   </table>
-  <p class="doc-note no-print">Open a box, or its inspection number for the full Incoming Material Inspection Checklist.</p>
+  {% if not r.containers %}<p class="doc-note no-print">Open a box, or its inspection number for the full Incoming Material Inspection Checklist.</p>{% endif %}
 
   {{ doc_h('E. Nonconformity / remarks') }}
   {{ doc_lines([r.remarks], min=1) }}

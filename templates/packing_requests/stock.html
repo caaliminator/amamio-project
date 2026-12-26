@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Packing Stock{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Packing Stock</h1>
+    <p class="page-sub">What Production released to each packing team, and what the team still holds.</p>
+  </div>
+  <div class="page-head-actions">
+    <a class="btn btn-ghost btn-sm" href="{{ url_for('packing_requests.index') }}">Packing requests</a>
+    {% if can_return and held %}<a class="btn btn-primary" href="{{ url_for('packing_requests.new') }}">{{ icon('plus', 16) }} Ask for stock</a>{% endif %}
+  </div>
+</div>
+
+{% if not teams %}
+<div class="card"><div class="empty"><div class="empty-icon">{{ icon('users', 30) }}</div>
+  <div class="empty-title">No packing team yet</div><p class="muted">{{ no_team }}</p></div></div>
+{% else %}
+{% if teams|length > 1 %}
+<div class="toolbar"><div class="seg">
+  <a href="{{ url_for('packing_requests.stock') }}" class="{{ 'is-active' if not chosen }}">All teams</a>
+  {% for t in teams %}<a href="{{ url_for('packing_requests.stock', team=t.id) }}" class="{{ 'is-active' if chosen and chosen.id == t.id }}">{{ t.name }}{{ ' (closed)' if not t.active }}</a>{% endfor %}
+</div></div>
+{% endif %}
+
+{% for team, rows in held %}
+{# What was typed in this team's form when it was refused. #}
+{% set sent = typed if doing and typed.team_id == team.id|string else {} %}
+{% set back = sent if doing == 'return' else {} %}
+{% set count = sent if doing == 'correct' else {} %}
+<div class="card mb">
+  <div class="card-title">{{ team.name }}</div>
+  <p class="muted small mb-sm">Packs {{ team.channels|join(', ') }}</p>
+  {% if rows %}
+  <div class="table-wrap"><table class="table" data-no-filter>
+    <thead><tr><th>Item</th><th>Kind</th><th class="num">The team holds</th></tr></thead>
+    <tbody>{% for r in rows %}<tr><td class="wrap">{{ r.name }}{% if r.lots %}<span class="cell-sub">Batch {{ r.lots|map(attribute=0)|join(', ') }}</span>{% endif %}</td><td>{{ 'Product' if r.item_type == 'product' else 'Packing material' }}</td><td class="num">{{ r.qty|qty(r.unit) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="muted">The team holds nothing now.</p>{% endif %}
+
+  {% if can_return and rows %}
+  <details class="mt" {{ 'open' if back }}>
+    <summary>Return unused stock to Production</summary>
+    <form method="post" action="{{ url_for('packing_requests.return_stock') }}" class="mt-sm" data-return data-count-form>
+      <input type="hidden" name="team_id" value="{{ team.id }}">
+      <div class="form-grid cols-2">
+        <div class="form-row"><label class="form-label" for="ret_item_{{ team.id }}">Item <span class="req">*</span></label>
+          <select id="ret_item_{{ team.id }}" name="item" required>
+            <option value="">Choose what goes back…</option>
+            {% for r in rows %}<option value="{{ r.item_type }}-{{ r.item_id }}" data-max="{{ '%.10g'|format(r.qty) }}" data-lots='{{ r.lots|tojson }}' {{ 'selected' if back.item == r.item_type ~ '-' ~ r.item_id }}>{{ r.name }} ({{ r.qty|qty(r.unit) }})</option>{% endfor %}
+          </select></div>
+        <div class="form-row"><label class="form-label" for="ret_qty_{{ team.id }}">How many <span class="req">*</span></label>
+          <input type="number" id="ret_qty_{{ team.id }}" name="qty" min="0.01" step="any" inputmode="decimal" required value="{{ back.qty or '' }}"></div>
+        <div class="form-row" data-lot hidden><label class="form-label" for="ret_lot_{{ team.id }}">Batch no.</label>
+          <select id="ret_lot_{{ team.id }}" name="lot_no" {% if back %}data-typed="{{ back.lot_no or '' }}"{% endif %}></select></div>
+        <div class="form-row"><label class="form-label" for="ret_note_{{ team.id }}">Note</label>
+          <input type="text" id="ret_note_{{ team.id }}" name="note" maxlength="200" placeholder="Optional" value="{{ back.note or '' }}"></div>
+      </div>
+      <button class="btn btn-primary btn-sm" type="submit" data-confirm="Return this to Production?" data-confirm-text="It goes back to the main stock." data-confirm-label="Return it">Return to Production</button>
+    </form>
+  </details>
+  {% endif %}
+
+  {% if can_correct and team.active %}
+  <details class="mt-sm" {{ 'open' if count }}>
+    <summary>Correct the count</summary>
+    <form method="post" action="{{ url_for('packing_requests.correct_stock') }}" class="mt-sm" data-count-form>
+      <input type="hidden" name="team_id" value="{{ team.id }}">
+      <div class="form-grid cols-3">
+        <div class="form-row"><label class="form-label" for="cor_item_{{ team.id }}">Item <span class="req">*</span></label>
+          <select id="cor_item_{{ team.id }}" name="item" required>
+            <option value="">Choose the item counted…</option>
+            <optgroup label="Products">{% for p in products %}<option value="product-{{ p.id }}" {{ 'selected' if count.item == 'product-' ~ p.id }}>{{ p.label }}</option>{% endfor %}</optgroup>
+            <optgroup label="Packing materials">{% for m in materials %}<option value="material-{{ m.id }}" {{ 'selected' if count.item == 'material-' ~ m.id }}>{{ m.name }}</option>{% endfor %}</optgroup>
+          </select></div>
+        <div class="form-row"><label class="form-label" for="cor_qty_{{ team.id }}">Counted <span class="req">*</span></label>
+          <input type="number" id="cor_qty_{{ team.id }}" name="counted" min="0" step="any" inputmode="decimal" required value="{{ count.counted or '' }}"></div>
+        <div class="form-row"><label class="form-label" for="cor_why_{{ team.id }}">Reason <span class="req">*</span></label>
+          <input type="text" id="cor_why_{{ team.id }}" name="reason" maxlength="300" required value="{{ count.reason or '' }}"></div>
+      </div>
+      <p class="muted small">This changes the team's stock only, not the main stock.</p>
+      <button class="btn btn-ghost btn-sm" type="submit" data-confirm="Correct this count?" data-confirm-label="Correct it">Save the count</button>
+    </form>
+  </details>
+  {% endif %}
+</div>
+{% endfor %}
+
+<div class="card">
+  <div class="card-title">What moved</div>
+  {% if moves %}
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>When</th><th>Team</th><th>Item</th><th>What happened</th><th class="num">Change</th><th class="num">Left</th><th>By</th></tr></thead>
+    <tbody>{% for m in moves %}<tr><td>{{ m.when }}</td><td>{{ m.team }}</td><td class="wrap">{{ m.item_name }}</td>
+      <td class="wrap">{{ m.label }}<span class="cell-sub">{{ [m.reference, 'Batch ' ~ m.lot_no if m.lot_no, m.reason]|select|join(' · ') }}</span></td>
+      <td class="num {{ 'num-bad' if m.change_qty < 0 }}">{{ '+' if m.change_qty > 0 }}{{ m.change_qty|qty }}</td><td class="num">{{ m.balance_after|qty(m.unit) }}</td><td>{{ m.by }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="muted">Nothing yet. It fills up when Production releases a packing request.</p>{% endif %}
+</div>
+<script>
+// Products are whole pieces, and no more goes back than the team holds.
+document.querySelectorAll("[data-count-form]").forEach(function (f) {
+  var item = f.querySelector("[name=item]"), qty = f.querySelector("[name=qty], [name=counted]");
+  function limits() {
+    var max = item.options[item.selectedIndex].getAttribute("data-max"), whole = item.value.indexOf("product-") === 0;
+    qty.step = whole ? "1" : "any";
+    if (qty.name === "qty") qty.min = whole ? "1" : "0.01";
+    if (max) qty.max = max; else qty.removeAttribute("max");
+  }
+  item.addEventListener("change", limits);
+  limits();
+});
+document.querySelectorAll("[data-return]").forEach(function (f) {
+  var item = f.querySelector("[name=item]"), lot = f.querySelector("[name=lot_no]");
+  function fill() {
+    var lots = JSON.parse(item.options[item.selectedIndex].getAttribute("data-lots") || "[]");
+    f.querySelector("[data-lot]").hidden = !lots.length;
+    lot.innerHTML = "";
+    lots.concat(lots.length ? [["", ""]] : []).forEach(function (l) {
+      lot.add(new Option(l[0] ? l[0] + " (" + l[1] + " left)" : "No batch no.", l[0]));
+    });
+  }
+  item.addEventListener("change", fill);
+  fill();
+  var typed = lot.getAttribute("data-typed");
+  if (typed !== null) Array.prototype.forEach.call(lot.options, function (o) { if (o.value === typed) o.selected = true; });
+});
+</script>
+{% endif %}
+{% endblock %}

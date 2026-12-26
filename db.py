@@ -14,6 +14,7 @@ lists (which become their own tables).  ``mysql_export.py`` turns that
 declaration into ``schema.sql`` + a full data dump, so moving off JSON is a
 single command and requires no rewrite of the application code.
 """
+import functools
 import json
 import os
 import threading
@@ -30,13 +31,28 @@ SHORT = "VARCHAR(64) NULL"
 TEXT = "TEXT NULL"
 NUM = "DECIMAL(14,3) NULL"
 MONEY = "DECIMAL(14,2) NULL"
+UNIT_MONEY = "DECIMAL(14,4) NULL"   # the price of one unit: a label at 0.4167
 BOOL = "TINYINT(1) NOT NULL DEFAULT 0"
+RATIO = "DECIMAL(14,6) NULL"        # recipe amounts: finer than stock
 TS = "DATETIME NULL"
 DATE = "DATE NULL"
 
 # Every collection, declared as a table.  "children" entries are embedded JSON
 # lists on the parent record that become separate MySQL tables on migration.
 SCHEMA = {
+    # --- Settings ----------------------------------------------------------
+    # One row per setting (settings_service.py): the figures an admin can
+    # change, and the version of the data folder (upgrades.py).
+    "settings": {
+        "columns": {
+            "id": ID, "key": "VARCHAR(64) NOT NULL", "value": TEXT,
+            "updated_by": FK, "updated_at": TS,
+        },
+        "unique": ["key"],
+        "json_fields": ["value"],
+        "foreign_keys": {"updated_by": "users"},
+    },
+
     # --- People & access ---------------------------------------------------
     "users": {
         "columns": {
@@ -50,9 +66,12 @@ SCHEMA = {
             "birthdate": DATE, "employee_no": SHORT, "date_hired": DATE,
             "address": TEXT, "emergency_contact": STR,
             "photo": STR, "signature": STR,
-            "last_login": TS, "created_at": TS,
+            # The packing team a packing member works in (one at a time).
+            "packing_team_id": FK,
+            "session_no": "INT NULL", "last_login": TS, "created_at": TS,
         },
         "unique": ["username"],
+        "foreign_keys": {"packing_team_id": "packing_teams"},
     },
     # Staff without a system account (Super Admin → Employees) — picked as
     # the requesting employee on a purchase request.
@@ -125,29 +144,43 @@ SCHEMA = {
         "columns": {
             "id": ID, "name": STR, "category": SHORT, "subcategory": SHORT,
             "unit": SHORT, "track_mode": SHORT, "stock_qty": NUM,
-            "reorder_level": NUM, "supplier_id": FK, "unit_cost": MONEY,
+            "reorder_level": NUM, "supplier_id": FK, "unit_cost": UNIT_MONEY,
             "expiry_date": DATE, "storage_location": STR, "created_at": TS,
-            # A stock line made in the plant (honey that failed QC): never
-            # bought, so not offered for purchasing or receiving.
+            # A stock line made in the plant (honey that failed QC, powder
+            # left over after juicing): never bought, so not offered for
+            # purchasing or receiving.
             "internal": BOOL,
         },
         "foreign_keys": {"supplier_id": "suppliers"},
     },
     # Finished goods, one row per size (as on the Daily Production Report):
     # ``product_group`` = Honey / Cacao / Coffee / Powder / Others,
-    # ``family`` = e.g. "Pure Honey", ``variant`` = e.g. "250 mL".
+    # ``family`` = e.g. "Pure Honey", ``variant`` = e.g. "250 mL" (the text),
+    # ``size_qty`` + ``size_unit`` = the same size as a number, in mL or g.
+    # ``active`` false = archived: no longer made, never deleted.
+    # ``recipe_yield`` = the pieces one recipe batch makes.
     "products": {
         "columns": {
             "id": ID, "name": STR, "sku": SHORT, "product_group": SHORT,
             "family": STR, "variant": SHORT, "unit": SHORT, "stock_qty": NUM,
             "reorder_level": NUM, "price": MONEY, "location": STR,
             "category": SHORT, "sort_order": "INT NULL", "created_at": TS,
+            "active": BOOL, "size_qty": NUM, "size_unit": SHORT,
+            "recipe_yield": NUM, "recipe_note": TEXT,
         },
     },
+    # A recipe line.  Ingredients are measured for a whole batch
+    # (``batch_qty`` in ``batch_unit``, "" = the material's stock unit, for
+    # ``products.recipe_yield`` pieces); packaging is per piece
+    # (``qty_per_unit`` alone, as on recipes from before batches).
+    # ``ask``: the amount is weighed and entered when a batch starts.
+    # Read a line's amount through services.line_qty_per_unit: box / sack
+    # and litres of honey are converted live, the stored figure is a copy.
     "bill_of_materials": {
         "columns": {
-            "id": ID, "product_id": FK, "material_id": FK, "qty_per_unit": NUM,
-            "notes": TEXT,
+            "id": ID, "product_id": FK, "material_id": FK,
+            "qty_per_unit": RATIO, "batch_qty": RATIO, "batch_unit": SHORT,
+            "ask": BOOL, "notes": TEXT,
         },
         "foreign_keys": {"product_id": "products", "material_id": "raw_materials"},
     },
@@ -193,6 +226,9 @@ SCHEMA = {
             "material_id": FK, "material_name": STR, "unit": SHORT,
             # The purchase-order line this box was delivered against, if any
             "po_id": FK, "po_line_no": "INT NULL",
+            # Each box counts as one on that line (an older record without
+            # this may hold the whole order)
+            "counted_by_box": BOOL,
             "track_mode": SHORT, "declared_qty": NUM,
             # lot_no: the batch no. the system gives (ITEM-YYYY-MM-NNN);
             # supplier_lot: the supplier's own lot no., if one was written.
@@ -202,6 +238,7 @@ SCHEMA = {
             # Part 2 — inspection & cleaning
             "good_qty": NUM, "unusable_qty": NUM, "unusable_reason": TEXT,
             "damaged_qty": NUM, "damage_reason": TEXT, "cleaned": BOOL,
+            "short_qty": NUM,           # declared but not in the box
             "visual_inspection": SHORT, "coa_check": SHORT,
             "sampling_test": SHORT, "acceptance_status": SHORT,
             "nonconformity": TEXT, "action_taken": TEXT,
@@ -256,12 +293,14 @@ SCHEMA = {
     "honey_containers": {
         "columns": {
             "id": ID, "container_code": SHORT, "batch_ref": SHORT,
-            "source": SHORT, "supplier_id": FK, "harvest_date": DATE,
+            "source": SHORT, "supplier_id": FK, "supplier_name": STR, "harvest_date": DATE,
             "received_date": DATE, "gross_weight_kg": NUM, "tare_weight_kg": NUM,
             "net_weight_kg": NUM, "status": SHORT, "moisture_pct": NUM,
             "appearance": SHORT, "qc_notes": TEXT, "qc_by": FK, "qc_at": TS,
             "disposition": SHORT, "allocated_to": STR, "allocated_at": TS,
             "allocated_kg": NUM, "remaining_kg": NUM,
+            # Where it was harvested and from which trees, in free text.
+            "harvest_location": STR, "tree_type": STR,
             "material_id": FK, "created_by": FK, "created_at": TS,
             # Received at the Receiving Area as part of a delivery (and a PO
             # line): the same delivery as the PO's other items.
@@ -279,17 +318,25 @@ SCHEMA = {
         "columns": {
             "id": ID, "honey_container_id": FK, "product": STR, "kg": NUM,
             "allocated_by": FK, "allocated_at": TS,
+            # Written by a finished production batch (not by hand).
+            "batch_record_id": FK, "batch_no": SHORT,
         },
         "foreign_keys": {"honey_container_id": "honey_containers",
+                         "batch_record_id": "batch_records",
                          "allocated_by": "users"},
     },
 
     # --- Module 4: packing area (per sales channel) ------------------------
     # In Progress -> Packed -> Disbursed (handed straight to the customer /
     # VIP / walk-in) or Handed to Courier (logistics, with tracking number).
+    # team_id is empty on runs from before teams.  stock_source: where the
+    # products came from, "packing" (the team's stock), "finished" (finished
+    # goods) or "" (a sales order's, taken out when it was confirmed).
     "packing_runs": {
         "columns": {
-            "id": ID, "run_code": SHORT, "channel": SHORT, "packer_id": FK,
+            "id": ID, "run_code": SHORT, "channel": SHORT, "team_id": FK,
+            "team_name": STR, "packing_request_id": FK, "stock_source": SHORT,
+            "packer_id": FK,
             "packer_name": STR, "pack_date": DATE, "order_ref": STR,
             "sales_order_id": FK, "status": SHORT, "total_qty": NUM,
             "damaged_qty": NUM, "stock_released": BOOL,
@@ -299,17 +346,103 @@ SCHEMA = {
             "remarks": TEXT, "created_by": FK, "created_at": TS,
             "packed_at": TS,
         },
-        "children": {"items": "packing_items"},
+        "children": {"items": "packing_items", "assistants": "packing_assistants",
+                     "materials": "packing_run_materials"},
         "foreign_keys": {"packer_id": "users", "sales_order_id": "sales_orders",
+                         "team_id": "packing_teams",
+                         "packing_request_id": "packing_requests",
                          "created_by": "users"},
     },
     "packing_items": {
         "columns": {
             "id": ID, "packing_run_id": FK, "product_id": FK, "name": STR,
-            "qty": NUM, "unit": SHORT, "damaged_qty": NUM, "notes": TEXT,
+            "qty": NUM, "unit": SHORT, "damaged_qty": NUM,
+            # Taken from the team's stock to replace damaged pieces of a sales
+            # order (its own pieces left the stock when it was confirmed).
+            "extra_qty": NUM, "notes": TEXT,
+            # Sent out, and came back without reaching the customer.
+            "back_qty": NUM,
         },
         "foreign_keys": {"packing_run_id": "packing_runs",
                          "product_id": "products"},
+    },
+    # Teammates who helped the main packer of a run.
+    "packing_assistants": {
+        "columns": {"id": ID, "packing_run_id": FK, "user_id": FK, "name": STR},
+        "foreign_keys": {"packing_run_id": "packing_runs", "user_id": "users"},
+    },
+    # Boxes, tape… a run used, from the team's packing stock: one row per
+    # batch no. it came from.
+    "packing_run_materials": {
+        "columns": {
+            "id": ID, "packing_run_id": FK, "material_id": FK, "name": STR,
+            "qty": NUM, "unit": SHORT, "lot_no": SHORT,
+        },
+        "foreign_keys": {"packing_run_id": "packing_runs",
+                         "material_id": "raw_materials"},
+    },
+    # A team packs one or more platforms (packing_service.py).
+    "packing_teams": {
+        "columns": {
+            "id": ID, "name": STR, "channels": TEXT, "active": BOOL,
+            "created_by": "INT UNSIGNED NULL", "created_at": TS,
+        },
+        "json_fields": ["channels"],
+    },
+    # What a team holds, released by Production.  Every change is a row in
+    # packing_stock_moves.  item_id is a product or a material (item_type).
+    "packing_stock": {
+        "columns": {
+            "id": ID, "team_id": FK, "item_type": SHORT, "item_id": FK,
+            "qty": NUM, "updated_at": TS,
+        },
+        "foreign_keys": {"team_id": "packing_teams"},
+    },
+    "packing_stock_moves": {
+        "columns": {
+            "id": ID, "team_id": FK, "item_type": SHORT, "item_id": FK,
+            "item_name": STR, "unit": SHORT, "change_qty": NUM,
+            "balance_after": NUM, "kind": SHORT, "reference": STR,
+            "reason": TEXT, "lot_no": SHORT, "user_id": FK, "moved_at": TS,
+        },
+        "foreign_keys": {"team_id": "packing_teams", "user_id": "users"},
+    },
+    # Packing asks Production for the stock its orders need.
+    # Waiting for release -> Partly released -> Released (or Rejected / Cancelled).
+    "packing_requests": {
+        "columns": {
+            "id": ID, "request_no": SHORT, "team_id": FK, "team_name": STR,
+            "channel": SHORT, "requested_on": DATE, "needed_by": DATE,
+            "order_refs": TEXT, "notes": TEXT, "status": SHORT,
+            "requested_by": FK, "requested_by_name": STR, "created_at": TS,
+            "decided_by": FK, "decided_by_name": STR, "decided_at": TS,
+            "decision_note": TEXT,
+            "rest_of": FK,              # the closed request it asks the rest of
+        },
+        "children": {"items": "packing_request_items",
+                     "changes": "packing_request_changes"},
+        "foreign_keys": {"team_id": "packing_teams", "requested_by": "users",
+                         "decided_by": "users", "rest_of": "packing_requests"},
+    },
+    "packing_request_items": {
+        "columns": {
+            "id": ID, "packing_request_id": FK, "item_type": SHORT,
+            "item_id": FK, "name": STR, "unit": SHORT, "ordered_qty": NUM,
+            "requested_qty": NUM, "reason": TEXT, "released_qty": NUM,
+        },
+        "foreign_keys": {"packing_request_id": "packing_requests"},
+    },
+    # The ordered quantity of a line lowered after the request was made (the
+    # customer cancelled, or it was typed wrong): who, when and what it was.
+    "packing_request_changes": {
+        "columns": {
+            "id": ID, "packing_request_id": FK, "product_id": FK, "name": STR,
+            "old_ordered": NUM, "new_ordered": NUM, "old_requested": NUM,
+            "new_requested": NUM, "reason": TEXT, "changed_by": FK,
+            "changed_by_name": STR, "changed_at": TS,
+        },
+        "foreign_keys": {"packing_request_id": "packing_requests",
+                         "product_id": "products", "changed_by": "users"},
     },
 
     # --- Sales platform imports (Shopee / TikTok / Lazada / ...) ------------
@@ -341,8 +474,14 @@ SCHEMA = {
             "qty": NUM, "unit_price": MONEY, "gross_amount": MONEY,
             "discount": MONEY, "shipping_fee": MONEY, "net_amount": MONEY,
             "order_status": SHORT, "status_group": SHORT, "buyer_name": STR,
-            "region": STR, "row_no": "INT NULL", "created_at": TS,
+            "region": STR, "row_no": "INT NULL",
+            "upload_ids": TEXT,         # every upload that had it: "3,7"
+            # What each of them said: the first in full, then the changes.
+            # Only on a line that was in more than one.
+            "upload_values": TEXT,
+            "created_at": TS,
         },
+        "json_fields": ["upload_values"],
         "foreign_keys": {"import_id": "platform_imports",
                          "product_id": "products"},
     },
@@ -394,11 +533,15 @@ SCHEMA = {
             "id": ID, "asset_id": FK, "asset_name": STR, "type": SHORT,
             "performed_on": DATE, "performed_time": SHORT, "description": TEXT,
             "performed_by": STR,
-            "cost": MONEY, "next_due": DATE, "status": SHORT,
+            "cost": MONEY,
+            # Its parts were bought on a PO: the cost is counted there.
+            "parts_on_po": BOOL, "next_due": DATE, "status": SHORT,
             "downtime_hours": NUM, "notes": TEXT, "recorded_by": FK,
             "created_at": TS,
+            # Who moved it on last (Scheduled -> In Progress -> Completed)
+            "updated_by": FK, "updated_at": TS,
         },
-        "foreign_keys": {"asset_id": "assets", "recorded_by": "users"},
+        "foreign_keys": {"asset_id": "assets", "recorded_by": "users", "updated_by": "users"},
     },
     # Supplies (raw / packaging / cleaning / office) taken in or issued out.
     "stock_movements": {
@@ -412,6 +555,51 @@ SCHEMA = {
             "batch_no": SHORT, "batch_new": BOOL, "expiry_date": DATE,
         },
         "foreign_keys": {"material_id": "raw_materials", "recorded_by": "users"},
+    },
+    # Stock that left without naming its batch (a count, a stock edit): which
+    # batches it came off (services.settle_batches).  Blank batch no.: stock
+    # that never had one.  Below zero: put back by a later count.  Zero: stock
+    # came in.  fix: no stock left or came back, the batch's own records were
+    # put right (it was named for more than it held).
+    "batch_shortages": {
+        "columns": {
+            "id": ID, "material_id": FK, "batch_no": SHORT, "qty": NUM, "unit": SHORT,
+            "reference": STR, "user_id": FK, "created_at": TS, "fix": BOOL,
+        },
+        "foreign_keys": {"material_id": "raw_materials", "user_id": "users"},
+    },
+    # What each material has cost over time (prices_service.py): one row per
+    # accepted PO line, cost typed by hand, or price when tracking began.
+    # price / landed_price are for one stock unit, without / with the PO's
+    # freight, fees, tax and discount; po_price is per po_unit, as on the PO.
+    "material_prices": {
+        "columns": {
+            "id": ID, "material_id": FK, "price": UNIT_MONEY, "landed_price": UNIT_MONEY,
+            "unit": SHORT, "source": SHORT, "po_id": FK, "po_line_no": "INT NULL",
+            "po_price": UNIT_MONEY, "po_unit": SHORT, "reference": STR,
+            "supplier_id": FK, "supplier_name": STR,
+            # needs_price: bought in another unit, the price per stock unit is
+            # still to be typed.  history_only: never changed unit_cost.
+            "needs_price": BOOL, "history_only": BOOL, "typed_by": FK,
+            "effective_on": DATE, "recorded_by": FK, "created_at": TS,
+        },
+        "foreign_keys": {"material_id": "raw_materials", "po_id": "purchase_orders",
+                         "supplier_id": "suppliers", "typed_by": "users",
+                         "recorded_by": "users"},
+    },
+    # Money spent outside purchase orders (expenses_service.py): wages, bills,
+    # deliveries, small purchases.  Voided, never deleted.
+    "expenses": {
+        "columns": {
+            "id": ID, "spent_on": DATE, "category": SHORT, "description": STR,
+            "qty": NUM, "unit": SHORT, "amount": MONEY, "payee": STR,
+            "reference": STR, "notes": TEXT,
+            # The receipt, a picture or PDF under uploads/expenses.
+            "receipt_file": STR, "receipt_kind": SHORT, "receipt_name": STR,
+            "recorded_by": FK, "created_at": TS,
+            "voided": BOOL, "void_reason": TEXT, "voided_by": FK, "voided_at": TS,
+        },
+        "foreign_keys": {"recorded_by": "users", "voided_by": "users"},
     },
     # Finished goods taken IN or issued OUT by hand (Products In / Out).
     "product_movements": {
@@ -481,7 +669,10 @@ SCHEMA = {
 
     # --- Production records (paper forms) ----------------------------------
     # Batch Manufacturing Record: header, dispensing & weighing, procedure,
-    # yield and the QA's final disposition.
+    # yield and the QA's final disposition.  One batch may fill several sizes
+    # of a product: ``outputs`` lists them, while product_id / batch_size /
+    # actual_yield hold the main size and the totals (records without outputs
+    # are from before that: one size).
     "batch_records": {
         "columns": {
             "id": ID, "batch_no": SHORT, "product_id": FK, "product_name": STR,
@@ -493,17 +684,86 @@ SCHEMA = {
             "disposition": SHORT, "qa_name": STR, "qa_date": DATE,
             "remarks": TEXT, "status": SHORT, "stock_posted": BOOL,
             "created_by": FK, "created_at": TS, "completed_at": TS,
+            # Raw honey taken without naming its container: planned and used.
+            "honey_unrecorded_kg": NUM, "honey_unrecorded_used_kg": NUM,
+            # Labor as Production gave it: people x hours / days, or one
+            # amount for the batch.  A blank rate = the standard rate.
+            "labor_workers": NUM, "labor_basis": SHORT, "labor_time": NUM,
+            "labor_rate": MONEY, "other_cost_note": STR,
+            # Cost and possible income (costing_service.py), frozen when the
+            # batch is finished (``costed_at``).
+            "material_cost": MONEY, "packaging_cost": MONEY,
+            "labor_cost": MONEY, "freight_cost": MONEY, "other_cost": MONEY,
+            "total_cost": MONEY, "cost_per_piece": MONEY,
+            "possible_income": MONEY, "possible_profit": MONEY,
+            "margin_pct": NUM, "costed_at": TS,
+            # What a litre of honey weighed when it was costed.
+            "honey_kg_per_liter": NUM,
+            # How much of the main ingredient the possible output is worked
+            # out from: all its lines (missing: the first line only).
+            "possible_from": NUM,
         },
         "children": {"dispensing": "batch_dispensing",
-                     "steps": "batch_steps"},
+                     "steps": "batch_steps",
+                     "byproducts": "batch_byproducts",
+                     "outputs": "batch_outputs",
+                     "honey": "batch_honey",
+                     "cost_lines": "batch_cost_lines",
+                     "cost_changes": "batch_cost_changes"},
         "foreign_keys": {"product_id": "products", "created_by": "users"},
+    },
+    # The sizes a batch fills.  ``possible_qty`` = what the main ingredient
+    # really used could have filled of that size (whole pieces);
+    # ``possible_exact`` = the same before rounding down.
+    "batch_outputs": {
+        "columns": {
+            "id": ID, "batch_record_id": FK, "product_id": FK,
+            "product_name": STR, "planned_qty": NUM, "actual_qty": NUM,
+            "unit": SHORT, "price": MONEY, "possible_qty": NUM,
+            "possible_exact": NUM, "packaging_cost": MONEY, "cost": MONEY, "unit_cost": MONEY,
+        },
+        "foreign_keys": {"batch_record_id": "batch_records",
+                         "product_id": "products"},
+    },
+    # The passed containers combined in a batch.  ``kg`` is reserved while the
+    # batch is in progress, ``used_kg`` is what it really took.
+    "batch_honey": {
+        "columns": {
+            "id": ID, "batch_record_id": FK, "honey_container_id": FK,
+            "kg": NUM, "used_kg": NUM, "moisture_pct": NUM,
+        },
+        "foreign_keys": {"batch_record_id": "batch_records",
+                         "honey_container_id": "honey_containers"},
+    },
+    # What the batch used, at the prices of the day it was finished.
+    # ``category``: honey / ingredient / packaging.
+    "batch_cost_lines": {
+        "columns": {
+            "id": ID, "batch_record_id": FK, "material_id": FK, "name": STR,
+            "category": SHORT, "qty": NUM, "unit": SHORT, "unit_cost": UNIT_MONEY,
+            "amount": MONEY, "no_price": BOOL,
+        },
+        "foreign_keys": {"batch_record_id": "batch_records",
+                         "material_id": "raw_materials"},
+    },
+    # Labor, freight or other cost corrected after the batch was finished.
+    "batch_cost_changes": {
+        "columns": {
+            "id": ID, "batch_record_id": FK, "field": SHORT,
+            "old_value": MONEY, "new_value": MONEY, "note": TEXT,
+            "changed_by": FK, "changed_by_name": STR, "changed_at": TS,
+        },
+        "foreign_keys": {"batch_record_id": "batch_records",
+                         "changed_by": "users"},
     },
     "batch_dispensing": {
         "columns": {
             "id": ID, "batch_record_id": FK, "material_id": FK,
             "ingredient": STR, "lot_no": SHORT, "expiry_date": DATE,
-            "theoretical_qty": NUM, "unit": SHORT, "conducted_by": STR,
-            "checked_by": STR,
+            # actual_qty: what was really used, entered at the finish.
+            "theoretical_qty": NUM, "actual_qty": NUM, "unit": SHORT,
+            "ask": BOOL,                # the recipe gives no amount: type it
+            "conducted_by": STR, "checked_by": STR,
         },
         "foreign_keys": {"batch_record_id": "batch_records",
                          "material_id": "raw_materials"},
@@ -515,6 +775,16 @@ SCHEMA = {
             "done_at": TS,
         },
         "foreign_keys": {"batch_record_id": "batch_records"},
+    },
+    # Powder left over from a batch, kept as an internal material (no cost:
+    # the batch's own product carries it).
+    "batch_byproducts": {
+        "columns": {
+            "id": ID, "batch_record_id": FK, "material_id": FK, "name": STR,
+            "qty": NUM, "unit": SHORT,
+        },
+        "foreign_keys": {"batch_record_id": "batch_records",
+                         "material_id": "raw_materials"},
     },
     "retention_samples": {
         "columns": {
@@ -562,7 +832,10 @@ SCHEMA = {
             "customer_name": STR, "status": SHORT, "scheduled_date": DATE,
             "driver": STR, "address": TEXT, "delivered_at": TS,
             "confirmed_by_customer": BOOL, "notes": TEXT, "created_by": FK,
+            # The packing runs it brought, set when it is marked Delivered.
+            "run_ids": TEXT,
         },
+        "json_fields": ["run_ids"],
         "foreign_keys": {"sales_order_id": "sales_orders",
                          "packing_run_id": "packing_runs", "created_by": "users"},
     },
@@ -571,6 +844,10 @@ SCHEMA = {
             "id": ID, "sales_order_id": FK, "product_id": FK,
             "product_name": STR, "qty": NUM, "reason": TEXT, "status": SHORT,
             "created_at": TS, "handled_by": FK,
+            # Where the pieces were (packing_service.RETURN_SOURCES), how many
+            # of them were never sent, and how many went back to stock (not
+            # those damaged while packing).
+            "source": SHORT, "unsent_qty": NUM, "restocked_qty": NUM,
         },
         "foreign_keys": {"sales_order_id": "sales_orders",
                          "product_id": "products", "handled_by": "users"},
@@ -613,7 +890,7 @@ SCHEMA = {
             "id": ID, "purchase_request_id": FK, "item_id": "INT NULL",
             "name": STR, "purpose_use": STR, "unit": SHORT,
             "category": SHORT, "description": TEXT, "material_id": FK,
-            "requested_qty": NUM, "est_unit_cost": MONEY, "est_total": MONEY,
+            "requested_qty": NUM, "est_unit_cost": UNIT_MONEY, "est_total": MONEY,
             "preferred_supplier": STR, "preferred_supplier_id": FK,
             "budget_category": SHORT,
             "remark": TEXT, "approved_qty": NUM, "received_qty": NUM,
@@ -660,7 +937,7 @@ SCHEMA = {
             "id": ID, "purchase_order_id": FK, "line_no": "INT NULL",
             "pr_item_id": "INT NULL", "material_id": FK, "description": STR,
             "brand_model": STR, "qty": NUM, "unit": SHORT,
-            "unit_price": MONEY, "amount": MONEY, "requested_delivery": DATE,
+            "unit_price": UNIT_MONEY, "amount": MONEY, "requested_delivery": DATE,
             "vat": SHORT, "remarks": TEXT,
         },
         "foreign_keys": {"purchase_order_id": "purchase_orders",
@@ -773,8 +1050,23 @@ COLLECTIONS = [name for name in SCHEMA if name not in _CHILD_TABLES]
 _lock = threading.RLock()
 
 
+def atomic(fn):
+    """For a function that checks something and then writes: nobody else
+    writes in between, so the same form sent twice is only saved once."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with _lock:
+            return fn(*args, **kwargs)
+    return run
+
+
 def _path(name):
     return os.path.join(DATA_DIR, name + ".json")
+
+
+class DataError(RuntimeError):
+    """A data file is there but can't be read.  Never answered with "no
+    records": the next save would then write an empty file over it."""
 
 
 def _ensure_dir():
@@ -783,18 +1075,60 @@ def _ensure_dir():
 
 
 def read(name):
-    """Return the list of records for a collection (empty list if missing)."""
+    """Return the list of records for a collection (empty list if there is no
+    such file yet).  Raises DataError when the file can't be read."""
     with _lock:
         _ensure_dir()
         path = _path(name)
-        if not os.path.exists(path):
-            return []
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, ValueError, OSError):
-            return []
-        return data if isinstance(data, list) else []
+        # An indexer, antivirus or backup can hold a file for a moment.
+        for attempt in range(20):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                break
+            except FileNotFoundError:
+                return []
+            except ValueError as exc:
+                raise DataError("The data file %s is damaged and can't be read (%s). Nothing was changed. "
+                                "Put back a copy of it from a backup." % (path, exc))
+            except OSError as exc:
+                if attempt == 19:
+                    raise DataError("The data file %s can't be opened (%s). Nothing was changed. Close any "
+                                    "program that has it open and try again." % (path, exc))
+                time.sleep(0.05)
+        if not isinstance(data, list):
+            raise DataError("The data file %s doesn't hold a list of records. Nothing was changed. "
+                            "Put back a copy of it from a backup." % path)
+        return data
+
+
+# --- One program per data folder -----------------------------------------------
+# Two of them would each save over what the other wrote.
+_LOCK_FILE = "in-use.lock"
+_claimed = []                   # kept open for as long as the program runs
+
+
+def claim_data_folder():
+    """Take the data folder for this process.  False when another copy of the
+    system already runs on it.  The system frees it when the process ends."""
+    if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+        return True             # the reloader's child: its parent has claimed it
+    _ensure_dir()
+    handle = open(os.path.join(DATA_DIR, _LOCK_FILE), "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            # Far past the end, so the file itself can still be copied.
+            handle.seek(1 << 20)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return False
+    _claimed.append(handle)
+    return True
 
 
 def write(name, records):

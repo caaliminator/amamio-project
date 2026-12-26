@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Record equipment IN / OUT{% endblock %}
 {% block content %}
-{% set back = url_for('assets.detail', asset_id=form.asset_id) if form.asset_id else url_for('assets.index') %}
-<a class="back-link" href="{{ back }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> {{ 'the equipment' if form.asset_id else 'Equipment & Assets' }}</span></a>
+{% set back = url_for('assets.detail', asset_id=asset.id) if asset else url_for('assets.index') %}
+<a class="back-link" href="{{ back }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> {{ 'the equipment' if asset else 'Equipment & Assets' }}</span></a>
 
 <form method="post" action="{{ url_for('assets.move') }}" class="wizard" id="moveForm" data-wizard
       data-wizard-start="{{ start }}" data-submit-label="Save movement" data-cancel="{{ back }}">
@@ -173,7 +173,8 @@
     if (e.target.name === "reason") {
       var want = DEFAULT_COND[e.target.value];
       var it = item();
-      if (!want && e.target.value === "Returned" && it) want = it.cond;
+      // Back from a repair by another name: ask whether it works again.
+      if (!want && e.target.value === "Returned" && it && it.cond !== "Under repair") want = it.cond;
       form.querySelectorAll("[name=condition]").forEach(function (i) { i.checked = i.value === want; });
     }
     sync();
@@ -181,7 +182,8 @@
   form.addEventListener("input", sync);
   sync();
   if (reason() && !form.querySelector("[name=condition]:checked")) {
-    var want = DEFAULT_COND[reason()] || (item() || {}).cond;
+    var now = (item() || {}).cond;
+    var want = DEFAULT_COND[reason()] || (now === "Under repair" ? "" : now);
     form.querySelectorAll("[name=condition]").forEach(function (i) { i.checked = i.value === want; });
   }
   document.getElementById("stepWhy").addEventListener("wz:enter", sync);
@@ -204,6 +206,8 @@
         e.preventDefault(); e.detail.message = "None of this equipment is out right now. Choose “New purchase” if these are new units.";
       } else if (q > it.out) {
         e.preventDefault(); e.detail.message = "Only " + n(it.out) + " " + it.unit + " is out — you can't bring back " + q + ".";
+      } else if (!form.querySelector("[name=condition]:checked")) {
+        e.preventDefault(); e.detail.message = "Choose its condition now: does it work again?";
       }
     }
   });

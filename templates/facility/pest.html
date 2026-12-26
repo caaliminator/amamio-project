@@ -40,15 +40,15 @@
 </div>
 
 {% if current.state == 'due' %}
-<div class="next-action">
+<div class="next-action" data-whats-next>
   <div class="next-action-text">
     <b>{{ current.long }} has not been inspected yet</b>
-    <span>Walk the five areas, look for signs of pests and note any corrective action.</span>
+    <span>The Assets Maintenance Head or the Production Team Head walks the five areas, looks for signs of pests and notes any corrective action.</span>
   </div>
   <a class="btn btn-primary btn-sm" href="{{ url_for('facility.pest_new') }}">Start inspection</a>
 </div>
 {% else %}
-<div class="next-action">
+<div class="next-action" data-whats-next>
   <div class="next-action-text">
     <b>{{ current.long }} is done</b>
     <span>{% if current.activity %}Pest activity was found — check the corrective actions.{% else %}No pest activity this month. The next inspection is due next month.{% endif %}</span>

@@ -5,7 +5,7 @@
 {% set pv = preview is defined and preview %}
 {% macro edit(step) %}{% if pv %}<a href="#" class="doc-edit no-print" data-wz-goto="{{ step }}">Edit</a>{% endif %}{% endmacro %}
 {% set mark = 'Preview' if pv else ('Rejected' if req.status == 'Rejected'
-               else ('Not yet approved' if req.status in ('Pending', 'For Final Approval') else '')) %}
+               else ('Not yet approved' if req.status in ('Pending', 'Pending Approval', 'For Final Approval') else '')) %}
 
 {% call doc('Purchase Request', no=row.pr_no, status=('Preview · not submitted yet' if pv else req.status), mark=mark) %}
   <div class="doc-meta">
@@ -47,7 +47,7 @@
         </td>
         <td class="num">{{ it.requested_qty|qty }}</td>
         <td>{{ it.unit }}</td>
-        <td class="num">{{ it.est_unit_cost|peso if it.est_unit_cost else '—' }}</td>
+        <td class="num">{{ it.est_unit_cost|unitprice if it.est_unit_cost else '—' }}</td>
         <td class="num">{{ it.est_total|peso if it.est_total else '—' }}</td>
         <td>{{ it.preferred_supplier or '—' }}</td>
       </tr>
@@ -58,16 +58,18 @@
   <div class="doc-bottom">
     <div class="doc-terms">
       <h3>Requester's notes / special instructions {{ edit(2) }}</h3>
-      <p>{{ req.notes or (req.remarks if req.type != 'general') or '—' }}</p>
+      <p>{{ row.notes or '—' }}</p>
     </div>
     <table class="doc-totals">
       <tr><th>Items</th><td>{{ items|length }}</td></tr>
-      <tr class="grand"><td colspan="2"><div class="doc-grand"><span>Est. purchase cost</span><b>{{ row.total|peso }}</b></div></td></tr>
+      <tr class="grand"><td colspan="2"><div class="doc-grand"><span>Est. purchase cost</span><b>{{ row.requested_total|peso }}</b></div></td></tr>
+      {% if row.approved_total is not none and row.approved_total != row.requested_total %}
+      <tr class="after"><th>As approved</th><td>{{ row.approved_total|peso }}</td></tr>{% endif %}
     </table>
   </div>
 
   {% if req.check_remarks %}<div class="doc-callout"><b>Admin's remarks (check):</b> {{ req.check_remarks }}</div>{% endif %}
-  {% if req.remarks and req.type == 'general' %}<div class="doc-callout"><b>Approver's remarks:</b> {{ req.remarks }}</div>{% endif %}
+  {% if row.approver_remarks %}<div class="doc-callout"><b>Approver's remarks:</b> {{ row.approver_remarks }}</div>{% endif %}
 
   {# The department head is the one submitting, so they are signed from the
      preview on.  The rest stay empty until that step is done: Checked by at
@@ -76,7 +78,7 @@
   {{ doc_signs([
        ('Requested by', row.requested_by, none, row.date_requested),
        ('Approved by (dept. head)', req.dept_head_name, req.dept_head_id, req.dept_approved_at),
-       ('Checked by', req.checked_by_name, none, (req.checked_at or decided_on) if req.checked_by_name else '', 'Admin'),
+       ('Checked by', req.checked_by_name, none, (req.checked_at or decided_on)|localday if req.checked_by_name else '', 'Admin'),
        ('Approved by', req.approved_by_name, none, decided_on if req.approved_by_name else '', 'Super Admin'),
        ('Purchasing / procurement', req.purchasing_by_name, none, req.purchasing_date, 'When the PO is prepared')]) }}
 {% endcall %}

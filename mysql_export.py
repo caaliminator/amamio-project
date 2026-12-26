@@ -30,6 +30,7 @@ import os
 import re
 
 import db
+import services
 
 DATABASE_NAME = "amamio_ims"
 ENGINE = "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
@@ -41,12 +42,21 @@ _PARENT_FK = {
     "purchase_request_items": ("purchase_requests", "purchase_request_id"),
     "production_materials": ("production_orders", "production_order_id"),
     "packing_items": ("packing_runs", "packing_run_id"),
+    "packing_assistants": ("packing_runs", "packing_run_id"),
+    "packing_run_materials": ("packing_runs", "packing_run_id"),
+    "packing_request_items": ("packing_requests", "packing_request_id"),
+    "packing_request_changes": ("packing_requests", "packing_request_id"),
     "honey_allocations": ("honey_containers", "honey_container_id"),
     "month_end_count_lines": ("month_end_counts", "month_end_count_id"),
     "sanitation_areas": ("sanitation_records", "sanitation_record_id"),
     "pest_control_areas": ("pest_control_records", "pest_control_record_id"),
     "batch_dispensing": ("batch_records", "batch_record_id"),
     "batch_steps": ("batch_records", "batch_record_id"),
+    "batch_byproducts": ("batch_records", "batch_record_id"),
+    "batch_outputs": ("batch_records", "batch_record_id"),
+    "batch_honey": ("batch_records", "batch_record_id"),
+    "batch_cost_lines": ("batch_records", "batch_record_id"),
+    "batch_cost_changes": ("batch_records", "batch_record_id"),
     "purchase_order_items": ("purchase_orders", "purchase_order_id"),
     "supplier_payment_attachments": ("supplier_payments", "supplier_payment_id"),
 }
@@ -97,9 +107,13 @@ def _as_datetime(value):
     text = re.sub(r"(?:Z|[+-]\d{2}:?\d{2})$", "", text).strip()
     text = text.split(".")[0]
     if len(text) == 10:
-        return text + " 00:00:00"
-    if len(text) == 16:
-        return text + ":00"
+        text += " 00:00:00"
+    elif len(text) == 16:
+        text += ":00"
+    try:
+        datetime.datetime.fromisoformat(text[:19])
+    except ValueError:          # 2026-13-45: MySQL would refuse the whole file
+        return None
     return text[:19]
 
 
@@ -107,7 +121,10 @@ def _as_date(value):
     if not value:
         return None
     text = str(value).strip()[:10]
-    return text if _ISO_RE.match(text) else None
+    try:
+        return datetime.date.fromisoformat(text).isoformat() if _ISO_RE.match(text) else None
+    except ValueError:
+        return None
 
 
 def convert(column_type, value):
@@ -126,6 +143,23 @@ def convert(column_type, value):
 
 
 # --- DDL -------------------------------------------------------------------
+_VARCHAR_RE = re.compile(r"^VARCHAR\((\d+)\)")
+
+
+def _wide_enough(columns, rows):
+    """The column types, made longer where a stored text wouldn't fit: long
+    phone notes or listing codes must not stop the whole import."""
+    out = dict(columns)
+    for column, ctype in columns.items():
+        size = _VARCHAR_RE.match(ctype)
+        if not size:
+            continue
+        longest = max((len(str(convert(ctype, r.get(column)) or "")) for r in rows), default=0)
+        if longest > int(size.group(1)):
+            out[column] = _VARCHAR_RE.sub("VARCHAR(255)" if longest <= 255 else "TEXT", ctype)
+    return out
+
+
 def _table_ddl(table, spec):
     lines = []
     for column, ctype in spec["columns"].items():
@@ -191,8 +225,10 @@ def build_schema_sql(database=DATABASE_NAME):
     for table in reversed(tables):
         out.append("DROP TABLE IF EXISTS `%s`;" % table)
     out.append("")
+    rows = collect_rows()
     for table in tables:
-        out.append(_table_ddl(table, db.SCHEMA[table]))
+        spec = db.SCHEMA[table]
+        out.append(_table_ddl(table, dict(spec, columns=_wide_enough(spec["columns"], rows[table]))))
         out.append("")
     out.append("SET FOREIGN_KEY_CHECKS = 1;")
     return "\n".join(out) + "\n"
@@ -244,6 +280,19 @@ def collect_rows():
                     if fk_column:
                         child[fk_column] = record.get("id")
                     tables[child_table].append(child)
+    # What one piece takes, as the app works it out now (the stored figure is
+    # from the day the recipe was saved).  These rows are copies.
+    services.store_line_figures(tables["bill_of_materials"])
+    # A link to a record that was removed since (an old import template) has
+    # no parent row: it is left empty, or the import would stop there.
+    ids = {name: {r.get("id") for r in rows} for name, rows in tables.items()}
+    for name, spec in db.SCHEMA.items():
+        for column, target in spec.get("foreign_keys", {}).items():
+            if column not in spec["columns"] or target not in ids:
+                continue
+            for row in tables[name]:
+                if row.get(column) not in (None, "") and _as_number(row[column]) not in ids[target]:
+                    row[column] = None
     return tables
 
 

@@ -18,9 +18,9 @@
   <div class="figure"><div class="figure-label">Reorder level</div><div class="figure-value">{{ m.reorder_level|qty if m.reorder_level else '—' }}<small>{{ m.unit if m.reorder_level }}</small></div></div>
 </div>
 
-<div class="next-action">
+<div class="next-action" data-whats-next>
   <div class="next-action-text">
-    {% if low %}<b>Running low</b><span>Stock is at or below the reorder level — take in a delivery or raise a purchase request.</span>
+    {% if low %}<b>Running low</b><span>Stock is at or below the reorder level — the Assets Maintenance Head or the Receiving Team Head raises a purchase request, or takes in a delivery.</span>
     {% else %}<b>Taking some in or issuing some out?</b><span>Record it so the month-end count matches.</span>{% endif %}
   </div>
   <div class="flex gap-sm" style="flex-wrap:wrap">
@@ -65,7 +65,7 @@
                'minmax(230px, 2.2fr) minmax(130px, 1fr) minmax(140px, 1.2fr) minmax(110px, .9fr) minmax(100px, auto)',
                tabbed=false) %}
   {% for mv in moves %}
-    {% call ct_row('moves', date=mv.moved_at, search=mv.reason ~ ' ' ~ (mv.batch_no or '') ~ ' ' ~ (mv.person or '') ~ ' ' ~ (mv.reference or '') ~ ' ' ~ (mv.notes or '')) %}
+    {% call ct_row('moves', date=mv.moved_at|localday, search=mv.reason ~ ' ' ~ (mv.batch_no or '') ~ ' ' ~ (mv.person or '') ~ ' ' ~ (mv.reference or '') ~ ' ' ~ (mv.notes or '')) %}
       {% call ct_lead('in' if mv.direction == 'IN' else 'out', ('+' if mv.direction == 'IN' else '−') ~ mv.qty|qty(mv.unit) ~ ' · ' ~ mv.reason, code=mv.direction) %}{% if mv.batch_no %} <span class="nowrap">batch {{ mv.batch_no }}</span>{% endif %}{% if mv.notes %}{% if mv.batch_no %} ·{% endif %} {{ mv.notes }}{% endif %}{% endcall %}
       <div role="cell" class="prt-date">{{ mv.when }}</div>
       <div role="cell" class="prt-date">{{ mv.person or '—' }}{% if mv.reference %}<div class="prt-small">{{ mv.reference }}</div>{% endif %}</div>

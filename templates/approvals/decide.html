@@ -13,7 +13,7 @@
     <div class="record-code">PR No. {{ req.pr_label }}</div>
     <h1 class="record-title">{{ req.purpose or req.reason or 'Purchase request' }}</h1>
     <div class="muted small">{{ req.department or ('Production' if req.type == 'production' else '—') }} · requested by {{ req.requestor_name }}{% if req.dept_head_name and req.dept_head_name != req.requestor_name %} · approved by dept. head {{ req.dept_head_name }}{% endif %}
-      · {{ req.date_requested or (req.created_at or '')[:10] }}{% if req.needed_by %} · required {{ req.needed_by }}{% endif %}</div>
+      · {{ req.date_requested or req.created_at|localday }}{% if req.needed_by %} · required {{ req.needed_by }}{% endif %}</div>
   </div>
   <span class="badge {{ urgency_badge.get(req.urgency or 'Normal', 'badge-muted') }}">{{ req.urgency or 'Normal' }}</span>
 </div>
@@ -24,17 +24,17 @@
   <span class="track-step is-{{ 'now' if stage == 'final' else '' }}">Approved by Super Admin</span>
 </div>
 
-{% if stage == 'final' or req.notes or req.remarks %}
+{% if stage == 'final' or req.requester_notes %}
 <div class="note-grid mb">
   {% if stage == 'final' %}
-  {% call note_card("Checked by the Admin", "approvals", who=req.checked_by_name, when=(req.checked_at or '')[:10], tone="green") %}
+  {% call note_card("Checked by the Admin", "approvals", who=req.checked_by_name, when=req.checked_at|localday, tone="green") %}
     {{ note_text(req.check_remarks, "No remarks from the Admin.") }}
     {{ note_hint("The quantities below are what the Admin approved. Change them or tick Reject before giving the final approval.") }}
   {% endcall %}
   {% endif %}
-  {% if req.notes or req.remarks %}
+  {% if req.requester_notes %}
   {% call note_card("Requester's notes / special instructions", "requests", who=req.requested_by_name, when=req.date_requested) %}
-    {{ note_text(req.notes or req.remarks) }}
+    {{ note_text(req.requester_notes) }}
     {% if req.type == 'production' %}{{ note_hint("For " ~ (req.product_name or 'a production run') ~ ((" × " ~ (req.qty|qty)) if req.qty else '') ~ ".") }}{% endif %}
   {% endcall %}
   {% endif %}
@@ -63,18 +63,20 @@
               {% if sub %}<div class="muted small">{{ sub }}</div>{% endif %}</td>
             <td class="num">{{ it.requested_qty|qty }}</td>
             <td>{{ it.display_unit }}</td>
-            <td class="num">{{ it.est_unit_cost|peso if it.est_unit_cost else '—' }}</td>
+            <td class="num">{{ it.est_unit_cost|unitprice if it.est_unit_cost else '—' }}</td>
             <td class="num">{{ it.est_total|peso if it.est_total else '—' }}</td>
             <td class="num">
               <input class="qty-input" type="number" step="any" min="0"
                      name="approved_qty_{{ it.item_id }}"
-                     value="{{ "%g"|format((it.approved_qty if it.approved_qty not in (none, '') else it.requested_qty)|float) }}">
+                     value="{{ it.qty_value }}">
             </td>
-            <td class="approve-reject-cell"><input type="checkbox" name="reject_{{ it.item_id }}" value="1" {{ 'checked' if it.status == 'Rejected' }}></td>
+            <td class="approve-reject-cell"><input type="checkbox" name="reject_{{ it.item_id }}" value="1" {{ 'checked' if it.ticked }}></td>
           </tr>
           {% endfor %}
         </tbody>
-        <tfoot><tr><td colspan="4">Total estimated purchase cost</td><td class="num">{{ req.total|peso }}</td><td colspan="2"></td></tr></tfoot>
+        <tfoot><tr><td colspan="4">Total estimated purchase cost</td><td class="num">{{ req.total|peso }}</td><td colspan="2"></td></tr>
+        {% if req.approved_total is not none and req.approved_total != req.total %}
+        <tr><td colspan="4"><b>As checked by the Admin</b></td><td class="num"><b>{{ req.approved_total|peso }}</b></td><td colspan="2"></td></tr>{% endif %}</tfoot>
       </table>
     </div>
   </div>
@@ -93,7 +95,7 @@
     <div class="form-row">
       <label class="form-label" for="remarks">Remarks (sent to the requester)</label>
       <textarea id="remarks" name="remarks" rows="2"
-                placeholder="e.g. Requested 15, approved 10 — budget limit."></textarea>
+                placeholder="e.g. Requested 15, approved 10 — budget limit.">{{ remarks }}</textarea>
     </div>
     <div class="flex gap wrap">
       {% if stage == 'initial' %}

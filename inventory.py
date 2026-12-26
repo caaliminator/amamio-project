@@ -2,6 +2,7 @@
 from flask import Blueprint, render_template
 
 import db
+import packing_service
 import services
 from security import module_required
 
@@ -21,7 +22,8 @@ def index():
         row.update(unavailable.get(m["id"], {"hold": 0.0, "awaiting": 0.0}))
         materials.append(row)
     return render_template("inventory/index.html", materials=materials,
-                           products=db.read("products"))
+                           products=services.sellable_products(),
+                           with_teams=packing_service.held_by_teams("product"))
 
 
 @inventory_bp.route("/transactions")
@@ -33,12 +35,12 @@ def transactions():
     for t in txns:
         change = float(t.get("change_qty") or 0)
         rows.append({
-            "timestamp": (t.get("timestamp") or "")[:19].replace("T", " "),
+            "timestamp": services.fmt_dt(t.get("timestamp")),
             "item_name": services.item_name(t.get("item_type"), t.get("item_id")),
             "item_type": t.get("item_type"),
             "item_unit": services.item_unit(t.get("item_type"), t.get("item_id")),
             "txn_type": t.get("txn_type"),
-            "change_qty": ("%g" % change),
+            "change_qty": ("%.10g" % round(change, 3)),
             "change_positive": change >= 0,
             "reference_id": t.get("reference_id"),
             "user_name": services.user_name(t.get("user_id")),

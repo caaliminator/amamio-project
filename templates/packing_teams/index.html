@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Packing Teams{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Packing Teams</h1>
+    <p class="page-sub">Each platform is packed by one team. Packers record and help within their own team.</p>
+  </div>
+  <div class="page-head-actions"><a class="btn btn-primary" href="{{ url_for('packing_teams.new') }}">{{ icon('plus', 16) }} Add a team</a></div>
+</div>
+
+{% if uncovered %}<div class="next-action"><div class="next-action-text"><b>No team packs {{ uncovered|join(', ') }}</b><span>Its orders can't be asked for or packed until a team has it.</span></div></div>{% endif %}
+{% if loose %}<div class="next-action"><div class="next-action-text"><b>Not in a team: {{ loose|map(attribute='name')|join(', ') }}</b><span>They can't record packing yet. Edit a team to add them.</span></div></div>{% endif %}
+
+<div class="pk-teams mb">
+  {% for t in teams %}
+  <div class="card pk-team">
+    <div class="card-title" style="margin:0">{{ t.name }}</div>
+    <div class="flex gap-sm wrap">{% for c in t.channels %}<span class="st-chip tone-blue">{{ c }}</span>{% endfor %}</div>
+    <div>{% if t.members %}{{ t.members|map(attribute='name')|join(', ') }}{% else %}<span class="muted">No packers yet. The Packing Team Head can pack for it.</span>{% endif %}</div>
+    <div class="muted small">{{ t['items'] }} item(s) in packing stock</div>
+    <div class="flex gap-sm wrap">
+      <a class="btn btn-ghost btn-sm" href="{{ url_for('packing_teams.edit', team_id=t.id) }}">Edit</a>
+      <a class="btn btn-ghost btn-sm" href="{{ url_for('packing_requests.stock', team=t.id) }}">Packing stock</a>
+      <form method="post" action="{{ url_for('packing_teams.set_active', team_id=t.id) }}" data-confirm="Close {{ t.name }}?" data-confirm-text="Its platforms can go to another team. Its records stay.">
+        <input type="hidden" name="active" value="0"><button class="btn btn-ghost btn-sm" type="submit">Close</button></form>
+    </div>
+  </div>
+  {% else %}
+  <div class="card"><div class="empty"><div class="empty-title">No teams yet</div><p class="muted">Add a team for every platform you sell on.</p></div></div>
+  {% endfor %}
+</div>
+
+{% if closed %}
+<div class="card">
+  <div class="card-title">Closed teams</div>
+  <div class="table-wrap"><table class="table" data-no-filter><tbody>
+    {% for t in closed %}<tr><td>{{ t.name }}<span class="cell-sub">{{ t.channels|join(', ') }}</span></td><td class="actions">
+      <form method="post" action="{{ url_for('packing_teams.set_active', team_id=t.id) }}"><input type="hidden" name="active" value="1"><button class="btn btn-ghost btn-sm" type="submit">Open again</button></form></td></tr>{% endfor %}
+  </tbody></table></div>
+</div>
+{% endif %}
+{% endblock %}

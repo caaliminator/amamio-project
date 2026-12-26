@@ -152,8 +152,14 @@ def previous_period():
 # ===========================================================================
 #  Equipment & assets — the register
 # ===========================================================================
+def has_units(asset):
+    return _to_float(asset.get("quantity")) > 0 or _to_float(asset.get("qty_out")) > 0
+
+
 def active_assets():
-    return [a for a in db.read("assets") if a.get("active", True)]
+    """The register: what the company still has.  Equipment whose last unit
+    was disposed of keeps its own page and history, but is on no list."""
+    return [a for a in db.read("assets") if a.get("active", True) and has_units(a)]
 
 
 def asset_categories(assets=None):
@@ -169,22 +175,63 @@ def available(asset):
     return max(_to_float(asset.get("quantity")) - _to_float(asset.get("qty_out")), 0.0)
 
 
-def _latest_logs():
-    latest = {}
+MAINTENANCE_PLANNED = ("Scheduled", "Overdue")      # not done yet
+
+
+def _due_of(log):
+    """When a log says the next work is: its next date, or its own date while
+    that work is still planned."""
+    planned = log.get("performed_on") if log.get("status") in MAINTENANCE_PLANNED else ""
+    return (log.get("next_due") or planned or "").strip()[:10]
+
+
+def _state_of(logs):
+    """{"next_due", "type", "performed_on"} of one asset from its logs.
+    Each kind of maintenance has its own next date, from its newest log that
+    gives one; the earliest of them is the next service.  A small job of
+    another kind (a cleaning, a repair) doesn't take a service off the list.
+    Only the same kind of work, completed later, does."""
+    logs = sorted(logs, key=lambda l: (l.get("performed_on") or "", l.get("id") or 0))
+    done = [l for l in logs if l.get("status") not in MAINTENANCE_PLANNED]
+    state = {"next_due": "", "type": "", "performed_on": done[-1].get("performed_on") if done else ""}
+    by_type = {}
+    for log in logs:
+        by_type.setdefault(log.get("type") or "", []).append(log)
+    due = []
+    for mtype, same in by_type.items():
+        for i, log in reversed(list(enumerate(same))):
+            if not _due_of(log):
+                continue
+            cleared = any(o.get("status") == "Completed" and o is not log
+                          and (j > i or (log.get("status") in MAINTENANCE_PLANNED and o["id"] > log["id"]))
+                          for j, o in enumerate(same))
+            if cleared and log.get("status") in MAINTENANCE_PLANNED:
+                continue            # the work that was done instead says what is next
+            if not cleared:
+                due.append((_due_of(log), mtype))
+            break
+    if due:
+        state["next_due"], state["type"] = min(due)
+    return state
+
+
+def service_state(asset_id=None):
+    """{asset_id: its state}, or the state of one asset."""
+    by = {}
     for log in db.read("maintenance_logs"):
-        key = log.get("asset_id")
-        stamp = (log.get("performed_on") or "", log.get("id") or 0)
-        if key not in latest or stamp > latest[key][0]:
-            latest[key] = (stamp, log)
-    return {k: v[1] for k, v in latest.items()}
+        by.setdefault(log.get("asset_id"), []).append(log)
+    if asset_id is not None:
+        return _state_of(by.get(asset_id, []))
+    return {k: _state_of(logs) for k, logs in by.items()}
 
 
-def asset_row(asset, latest_log=None, due_within=14):
-    """An asset plus the figures every page needs."""
+def asset_row(asset, service=None, due_within=14):
+    """An asset plus the figures every page needs (``service``: see
+    ``service_state``)."""
     qty = _to_float(asset.get("quantity"))
     out = _to_float(asset.get("qty_out"))
     condition = asset.get("condition") or "Serviceable"
-    next_due = (latest_log or {}).get("next_due") or ""
+    next_due = (service or {}).get("next_due") or ""
     days = _days_until(next_due) if next_due else None
     row = dict(asset)
     row.update({
@@ -194,15 +241,15 @@ def asset_row(asset, latest_log=None, due_within=14):
         "next_due": next_due[:10], "due_days": days,
         "due_soon": days is not None and days <= due_within,
         "overdue": days is not None and days < 0,
-        "last_service": (latest_log or {}).get("performed_on") or "",
+        "last_service": (service or {}).get("performed_on") or "",
     })
     row["needs_attention"] = (condition != "Serviceable" or row["due_soon"])
     return row
 
 
 def asset_rows(show="all"):
-    latest = _latest_logs()
-    rows = [asset_row(a, latest.get(a["id"])) for a in active_assets()]
+    states = service_state()
+    rows = [asset_row(a, states.get(a["id"])) for a in active_assets()]
     if show == "out":
         rows = [r for r in rows if r["qty_out"] > 0]
     elif show == "attention":
@@ -253,6 +300,7 @@ ASSET_FIELDS = ("name", "category", "quantity", "unit", "condition",
                 "remarks")
 
 
+@db.atomic
 def save_asset(data, user_id=None, asset_id=None):
     """Create or update an asset from form data.  Returns (asset, error)."""
     name = _clean(data.get("name"), 120)
@@ -266,9 +314,10 @@ def save_asset(data, user_id=None, asset_id=None):
     condition = data.get("condition") or "Serviceable"
     if condition not in ASSET_CONDITIONS:
         return None, "Choose the condition."
-    purchase = _iso_date(data.get("date_of_purchase"))
-    if purchase is None:
-        return None, "The date of purchase is not a valid date."
+    purchase, problem = services.check_day(data.get("date_of_purchase"), "the date of purchase",
+                                           oldest="1950-01-01")
+    if problem:
+        return None, problem
     existing = db.get("assets", asset_id) if asset_id else None
     if asset_id and not existing:
         return None, "Equipment not found."
@@ -283,22 +332,29 @@ def save_asset(data, user_id=None, asset_id=None):
         "date_of_purchase": purchase,
         "location": _clean(data.get("location"), 120),
         "contact_details": _clean(data.get("contact_details"), 160),
-        "cost_per_item": (_to_float(data.get("cost_per_item"))
+        "cost_per_item": (_to_float(data.get("cost_per_item"), -1.0)
                           if data.get("cost_per_item") not in (None, "") else None),
-        "years_in_use": (_to_float(data.get("years_in_use"))
+        "years_in_use": (_to_float(data.get("years_in_use"), -1.0)
                          if data.get("years_in_use") not in (None, "") else None),
         "remarks": _clean(data.get("remarks"), 300),
     }
-    if record["cost_per_item"] is not None and record["cost_per_item"] < 0:
-        return None, "The cost cannot be negative."
+    if purchase and purchase > services.today_iso():
+        return None, "The date of purchase can't be in the future."
+    for key, label in (("cost_per_item", "cost"), ("years_in_use", "number of years")):
+        if record[key] is not None and record[key] < 0:
+            return None, "Enter the %s as a number, zero or more." % label
+    if services.too_large(record["cost_per_item"], record["years_in_use"]):
+        return None, services.too_large(record["cost_per_item"], record["years_in_use"])
 
     if existing:
         # Quantity is changed through IN / OUT so every change is on record.
         return db.update("assets", asset_id, record), None
 
     qty = _to_float(data.get("quantity"), -1)
-    if qty <= 0:
-        return None, "Enter how many units there are (at least 1)."
+    if qty < 1 or qty != int(qty):
+        return None, "Enter how many units there are, as a whole number (at least 1)."
+    if services.too_large(qty):
+        return None, services.too_large(qty)
     record.update({
         "item_no": next_item_no(), "quantity": qty, "qty_out": 0.0,
         "active": True, "created_at": services.now_iso(),
@@ -316,6 +372,7 @@ def save_asset(data, user_id=None, asset_id=None):
 # ===========================================================================
 #  Equipment IN / OUT
 # ===========================================================================
+@db.atomic
 def record_movement(asset_id, direction, reason, qty, person="", destination="",
                     expected_return="", notes="", condition="", user_id=None,
                     moved_at=None, notify=True):
@@ -337,11 +394,17 @@ def record_movement(asset_id, direction, reason, qty, person="", destination="",
     if reason not in reasons:
         return None, "Choose why it is going %s." % direction.lower()
     qty = _to_float(qty)
-    if qty <= 0:
-        return None, "Enter how many (at least 1)."
+    # (Older records may have part of a unit out: all of it can come back.)
+    if (qty < 1 or qty != int(qty)) and not (
+            direction == "IN" and 0 < qty == _to_float(asset.get("qty_out"))):
+        return None, "Enter how many, as a whole number (at least 1)."
+    if services.too_large(qty):
+        return None, services.too_large(qty)
     expected = _iso_date(expected_return)
     if expected is None:
         return None, "The expected return date is not a valid date."
+    if expected and expected < (moved_at or services.today_iso())[:10]:
+        return None, "The expected return date can't be before the day it goes out."
     if condition and condition not in ASSET_CONDITIONS:
         return None, "Choose a valid condition."
 
@@ -369,6 +432,14 @@ def record_movement(asset_id, direction, reason, qty, person="", destination="",
             if qty > out:
                 return None, "Only %s is out — you can't bring back %s." % (
                     services.fmt_qty(out, unit), services.fmt_qty(qty, unit))
+            at_repair = units_at_repair(asset)
+            if reason == IN_REPAIRED and qty > at_repair:
+                return None, "%s. If it was borrowed or lent, choose \"%s\"." % (
+                    "Only %s is at repair" % services.fmt_qty(at_repair, unit) if at_repair > 0
+                    else "None of this item is at repair", IN_RETURNED)
+            if reason == IN_RETURNED and not condition and at_repair > 0 \
+                    and asset.get("condition") == "Under repair":
+                return None, "It was out for repair. Choose its condition now: does it work again?"
             changes["qty_out"] = out - qty
             if reason == IN_REPAIRED:
                 changes["condition"] = condition or "Serviceable"
@@ -430,7 +501,7 @@ def movement_rows(asset_id=None, limit=None, direction=None):
             names[uid] = services.user_name(uid)
         row = dict(m)
         row["when"] = services.fmt_dt(m.get("moved_at"))
-        row["day"] = (m.get("moved_at") or "")[:10]
+        row["day"] = services.local_day(m.get("moved_at"))
         row["recorded_by_name"] = names[uid]
         out.append(row)
     return out
@@ -447,12 +518,13 @@ def _outstanding(asset, moves):
             want = OUT_REPAIR if m.get("reason") == IN_REPAIRED else None
             who = (m.get("person") or "").strip().lower()
 
-            # Close the same person's entry first, then the same kind (a
-            # repair return closes a repair), then the oldest.
+            # "Back from repair" closes a repair first.  "Returned" closes the
+            # same person's entry, then what was borrowed or lent, not a
+            # repair.  Then the oldest.
             def rank(o):
                 same_person = bool(who) and (o["move"].get("person") or "").strip().lower() == who
-                same_kind = bool(want) and o["move"].get("reason") == want
-                return (not same_person, not same_kind)
+                repair = o["move"].get("reason") == OUT_REPAIR
+                return (not repair, not same_person) if want else (not same_person, repair)
             ordered = sorted(open_list, key=rank)   # stable: oldest first within a rank
             for o in ordered:
                 if qty <= 0:
@@ -462,6 +534,15 @@ def _outstanding(asset, moves):
                 qty -= take
             open_list = [o for o in open_list if o["qty"] > 1e-9]
     return open_list
+
+
+def units_at_repair(asset):
+    """How many of an item are out for repair (with those that went out before
+    records were kept, while it is marked Under repair)."""
+    opens = _outstanding(asset, db.query("asset_movements", asset_id=asset["id"]))
+    known = sum(o["qty"] for o in opens if o["move"].get("reason") == OUT_REPAIR)
+    unknown = _to_float(asset.get("qty_out")) - sum(o["qty"] for o in opens)
+    return known + (max(0.0, unknown) if asset.get("condition") == "Under repair" else 0.0)
 
 
 def assets_out():
@@ -482,7 +563,7 @@ def assets_out():
         covered = 0.0
         for o in opens:
             m = o["move"]
-            since = (m.get("moved_at") or "")[:10]
+            since = services.local_day(m.get("moved_at"))
             try:
                 days_out = (today - date.fromisoformat(since)).days
             except ValueError:
@@ -519,27 +600,78 @@ MAINTENANCE_STATUS = services.MAINTENANCE_STATUS
 MAINTENANCE_BADGE = services.MAINTENANCE_BADGE
 
 
+def _dates_problem(status, day, next_due):
+    if status in ("In Progress", "Completed") and day > services.today_iso():
+        return "Work that is %s can't have a date in the future. For planned work choose Scheduled." % (
+            "done" if status == "Completed" else "in progress")
+    if next_due and next_due < day:
+        return "The next maintenance date must be after the service date."
+    return ""
+
+
+@db.atomic
+def update_maintenance(log_id, form, user_id=None):
+    """Move a log on: planned work was started or done, a repair is finished.
+    A field the form doesn't have keeps its value; a completed log is final.
+    Returns (log, error)."""
+    log = db.get("maintenance_logs", log_id)
+    if not log:
+        return None, "Maintenance log not found."
+    if log.get("status") == "Completed":
+        return None, "This maintenance is completed already. Log new work as a new entry."
+    status = form.get("status") or log.get("status")
+    if status not in MAINTENANCE_STATUS:
+        return None, "Choose the status."
+
+    def typed(key):
+        return form.get(key) if form.get(key) is not None else log.get(key)
+    day, problem = services.check_day(typed("performed_on"), "the service date", needed=True)
+    nxt, wrong = services.check_day(typed("next_due"), "the next maintenance date")
+    problem = problem or wrong or _dates_problem(status, day, nxt)
+    if problem:
+        return None, problem
+    cost = _to_float(typed("cost") or 0, -1.0)
+    if cost < 0:
+        return None, "The cost must be a number, zero or more."
+    if services.too_large(cost):
+        return None, services.too_large(cost)
+    who = _clean(typed("performed_by"), 120)
+    if not who:
+        return None, "Enter who did it."
+    return db.update("maintenance_logs", log["id"], {
+        "status": status, "performed_on": day, "next_due": nxt, "cost": cost, "performed_by": who,
+        "updated_by": user_id, "updated_at": services.now_iso()}), None
+
+
 def record_maintenance(asset_id, mtype, performed_on, performed_by, status,
                        description="", performed_time="", cost=0.0, next_due="",
-                       downtime_hours=0.0, notes="", user_id=None):
-    """One row of the Equipment Maintenance Log.  Returns (log, error)."""
+                       downtime_hours=0.0, notes="", user_id=None, parts_on_po=False):
+    """One row of the Equipment Maintenance Log.  ``parts_on_po``: the cost is
+    of parts bought on a purchase order, so the expenses report leaves it out.
+    Returns (log, error)."""
     asset = db.get("assets", asset_id)
-    if not asset:
+    if not asset or not asset.get("active", True):
         return None, "Choose the equipment."
+    if not has_units(asset):
+        return None, "%s was disposed of: there is none left to service." % asset.get("name")
     if mtype not in MAINTENANCE_TYPES:
         return None, "Choose what kind of maintenance it was."
     if status not in MAINTENANCE_STATUS:
         return None, "Choose the status."
-    done = _iso_date(performed_on)
-    nxt = _iso_date(next_due)
-    if done is None or nxt is None:
-        return None, "Check the dates."
-    if nxt and done and nxt < done:
-        return None, "The next maintenance date must be after the service date."
+    done, problem = services.check_day(performed_on, "the service date")
+    nxt, wrong = services.check_day(next_due, "the next maintenance date")
+    problem = problem or wrong or _dates_problem(status, done or services.today_iso(), nxt)
+    if problem:
+        return None, problem
     if not _clean(description) and not _clean(notes):
         return None, "Describe what was done."
-    if _to_float(cost) < 0 or _to_float(downtime_hours) < 0:
-        return None, "Cost and downtime cannot be negative."
+    # Blank is zero; anything else has to be a number.
+    cost, downtime_hours = (_to_float(v, -1.0) if str(v if v is not None else "").strip() else 0.0
+                            for v in (cost, downtime_hours))
+    if cost < 0 or downtime_hours < 0:
+        return None, "Cost and downtime must be numbers, zero or more."
+    if services.too_large(cost, downtime_hours):
+        return None, services.too_large(cost, downtime_hours)
     time_ = _clean(performed_time, 5)
     log = db.insert("maintenance_logs", {
         "asset_id": asset["id"], "asset_name": asset.get("name"),
@@ -547,8 +679,9 @@ def record_maintenance(asset_id, mtype, performed_on, performed_by, status,
         "performed_on": done or services.today_iso(),
         "performed_time": time_,
         "performed_by": _clean(performed_by, 120),
-        "cost": _to_float(cost), "next_due": nxt, "status": status,
-        "downtime_hours": _to_float(downtime_hours),
+        "cost": cost, "parts_on_po": bool(parts_on_po),
+        "next_due": nxt, "status": status,
+        "downtime_hours": downtime_hours,
         "notes": _clean(notes, 400), "recorded_by": user_id,
         "created_at": services.now_iso(),
     })
@@ -575,15 +708,14 @@ def maintenance_rows(asset_id=None, limit=None):
 
 def maintenance_due(within_days=14):
     """Assets whose next service falls due within ``within_days`` (or is
-    overdue).  Only each asset's most recent log counts.  Same row shape as
-    ``services.maintenance_due`` plus asset_id / item_no."""
+    overdue), see ``service_state``."""
     assets = {a["id"]: a for a in active_assets()}
     rows = []
-    for asset_id, log in _latest_logs().items():
+    for asset_id, log in service_state().items():
         asset = assets.get(asset_id)
         if not asset:
             continue
-        due = (log.get("next_due") or "").strip()[:10]
+        due = log["next_due"]
         days = _days_until(due) if due else None
         if days is None or days > within_days:
             continue
@@ -697,6 +829,7 @@ def supply_batch(material, direction, reason, qty, batch_no=None,
     return row["batch_no"], False, "", None
 
 
+@db.atomic
 def record_supply_movement(material_id, direction, qty, reason, person="",
                            reference="", notes="", user_id=None, moved_at=None,
                            notify=True, batch_no=None, expiry_date=""):
@@ -714,11 +847,17 @@ def record_supply_movement(material_id, direction, qty, reason, person="",
     qty = _to_float(qty)
     if qty <= 0:
         return None, "Enter a quantity above zero."
+    if services.too_large(qty):
+        return None, services.too_large(qty)
     stock = _to_float(material.get("stock_qty"))
     unit = material.get("unit") or ""
     if direction == "OUT" and qty > stock + 1e-9:
         return None, "Only %s in stock — you can't issue %s." % (
             services.fmt_qty(stock, unit), services.fmt_qty(qty, unit))
+    if direction == "OUT":
+        problem = services.honey_floor_problem(material["id"], stock - qty)
+        if problem:
+            return None, problem
     batch_no, batch_new, expiry, err = supply_batch(
         material, direction, reason, qty, batch_no, expiry_date, moved_at)
     if err:
@@ -737,10 +876,15 @@ def record_supply_movement(material_id, direction, qty, reason, person="",
     ref = "SM-%d" % movement["id"]
     services.adjust_stock("material", material["id"], delta,
                           "stock_in" if direction == "IN" else "stock_out",
-                          reference_id=ref, user_id=user_id)
+                          reference_id=ref, user_id=user_id,
+                          counted=reason == "Count correction" and not batch_no)
     if moved_at:   # back-dated entry: keep the ledger on the same day
         for t in db.query("inventory_transactions", reference_id=ref):
             db.update("inventory_transactions", t["id"], {"timestamp": moved_at})
+    if direction == "OUT" and reason == "Damaged / expired":
+        services.record_damage("supplies", ref, "material", material["id"], material.get("name"), qty,
+                               unit, _clean(notes, 400) or reason, stage="Supplies In / Out",
+                               user_id=user_id, recorded_at=moved_at)
     material = db.get("raw_materials", material["id"])
     if notify and direction == "OUT" and not was_low and services.is_low(material):
         try:
@@ -762,9 +906,9 @@ def supply_movement_rows(material_id=None, category=None, limit=None,
     if category:
         rows = [m for m in rows if m.get("category") == category]
     if date_from:
-        rows = [m for m in rows if (m.get("moved_at") or "")[:10] >= date_from]
+        rows = [m for m in rows if services.local_day(m.get("moved_at")) >= date_from]
     if date_to:
-        rows = [m for m in rows if (m.get("moved_at") or "")[:10] <= date_to]
+        rows = [m for m in rows if services.local_day(m.get("moved_at")) <= date_to]
     rows.sort(key=lambda m: (m.get("moved_at") or "", m.get("id") or 0),
               reverse=True)
     if limit:
@@ -807,7 +951,7 @@ def _material_changes():
         if t.get("item_type") != "material":
             continue
         by.setdefault(t.get("item_id"), []).append(
-            ((t.get("timestamp") or "")[:7], _to_float(t.get("change_qty"))))
+            (services.local_day(t.get("timestamp"))[:7], _to_float(t.get("change_qty"))))
     return by
 
 
@@ -841,12 +985,46 @@ def latest_count(category, period):
     return found[-1] if found else None
 
 
+def counted_lines(category, period):
+    """{material_id: count line} for a month: the latest count of each item
+    (a second count may be of a few items only).  Once a count has adjusted
+    the stock, a later one starts from the adjusted figure: the difference
+    already found is added back, so the month keeps showing it."""
+    found = [c for c in db.read("month_end_counts")
+             if c.get("category") == category and c.get("period") == period]
+    found.sort(key=lambda c: (c.get("counted_at") or "", c.get("id") or 0))
+    lines, adjusted = {}, {}
+    for c in found:
+        for l in c.get("lines") or []:
+            mid, variance = l.get("material_id"), _to_float(l.get("variance"))
+            total = round(variance + adjusted.get(mid, 0.0), 6)
+            lines[mid] = dict(l, variance=total,
+                              system_qty=round(_to_float(l.get("physical_qty")) - total, 6))
+            if c.get("adjusted"):
+                adjusted[mid] = total
+    return lines
+
+
+def with_packing_teams(period):
+    """{material_id: qty} the packing teams held when the month ended.  It
+    left this stock when Production released it, so it isn't counted here."""
+    held = {}
+    for r in db.read("packing_stock"):
+        if r.get("item_type") == "material":
+            held[r["item_id"]] = held.get(r["item_id"], 0.0) + _to_float(r.get("qty"))
+    for m in db.read("packing_stock_moves"):
+        if m.get("item_type") == "material" and services.local_day(m.get("moved_at"))[:7] > period:
+            held[m["item_id"]] = held.get(m["item_id"], 0.0) - _to_float(m.get("change_qty"))
+    return {mid: round(qty, 3) for mid, qty in held.items() if qty > 0.0005}
+
+
 def month_end_report(category, period):
     """Everything the printable Month-End Report needs."""
     materials = supplies(category)
     changes = _material_changes()
     count = latest_count(category, period)
-    counted = {l.get("material_id"): l for l in (count or {}).get("lines", [])}
+    with_teams = with_packing_teams(period)
+    counted = counted_lines(category, period)
     groups = []
     n = 0
     for sub, items in group_supplies(materials):
@@ -858,7 +1036,9 @@ def month_end_report(category, period):
             lines.append({
                 "no": n, "id": m["id"], "name": m.get("name"),
                 "unit": m.get("unit") or "", **fig,
+                "with_teams": with_teams.get(m["id"], 0.0),
                 "physical": line.get("physical_qty") if line else None,
+                "system": line.get("system_qty") if line else None,
                 "variance": line.get("variance") if line else None,
             })
         groups.append((sub, lines))
@@ -867,10 +1047,13 @@ def month_end_report(category, period):
         "title": REPORT_TITLES.get(category, category),
         "period": period, "period_label": period_label(period),
         "groups": groups, "count": count,
+        # Boxes, tape… released to the packing teams are not in the count.
+        "has_teams": any(l["with_teams"] for _, ls in groups for l in ls),
         "counted_by": services.user_name(count.get("counted_by")) if count else "",
     }
 
 
+@db.atomic
 def save_month_end_count(category, period, counts, user_id=None, notes="",
                          adjust=False, counted_at=None):
     """Save a physical count.  ``counts`` maps material id -> counted qty
@@ -893,6 +1076,10 @@ def save_month_end_count(category, period, counts, user_id=None, notes="",
         physical = _to_float(raw, -1)
         if physical < 0:
             return None, "Counted quantities must be zero or more (%s)." % m.get("name")
+        problem = services.too_large(physical) or (
+            services.honey_floor_problem(m["id"], physical) if adjust else None)
+        if problem:
+            return None, "%s: %s" % (m.get("name"), problem)
         system = (_to_float(m.get("stock_qty")) if period == services.this_month()
                   else period_figures(m, period, changes)["closing"])
         lines.append({

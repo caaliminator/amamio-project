@@ -20,7 +20,7 @@
              filters=[('data-direction', 'Direction', ['IN', 'OUT']),
                       ('data-reason', 'Reason', moves|map(attribute='reason')|reject('none')|unique|sort|list)]) }}
 {% call ct_box('log', 'Every IN / OUT', '', 'done', 'swap', moves|length, ['Product', 'Direction', 'Reason', 'Balance after', 'Recorded'],
-               'minmax(220px, 2.2fr) 100px minmax(220px, 2fr) minmax(110px, .9fr) minmax(150px, 1.1fr)',
+               'minmax(215px, 2.2fr) 100px minmax(215px, 2fr) minmax(110px, .9fr) minmax(145px, 1.1fr)',
                tabbed=false, empty='No movement here matches.') %}
   {% for mv in moves %}
     {% call ct_row('log', date=mv.when,

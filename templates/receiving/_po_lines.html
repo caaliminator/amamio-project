@@ -2,7 +2,10 @@
    receive form, and sent to it when a PO number is typed in.  Honey lines
    are received as containers (net weight each, how many); the rest as
    boxes.  Needs: po_lines, submitted, materials, categories, category_of,
-   track_labels, conditions, is_honey. #}
+   track_labels, conditions, is_honey, pack_measured (ids of the materials
+   recipes measure by the box or sack).  came_back: the form is shown again
+   after an error, so a line that wasn't sent was marked "Not in this
+   delivery" (the page then switches its fields off). #}
 {% from "receiving/_item_fields.html" import item_fields %}
 {% for l in po_lines %}
 {% set sent = submitted.get(l.line_no|string) %}
@@ -13,7 +16,7 @@
   <div class="line-card-head">
     <span class="line-card-num">PO line {{ l.line_no }}{% if honey %} <span class="honey-tag">{{ icon('honey', 12) }} Honey · containers</span>{% endif %}</span>
     <label class="flex gap-sm small" style="align-items:center;margin:0;cursor:pointer">
-      <input type="checkbox" class="js-skip" data-review-skip> Not in this delivery
+      <input type="checkbox" class="js-skip" data-review-skip{{ ' checked' if came_back and not sent }}> Not in this delivery
     </label>
   </div>
   <p class="small mb-sm"><b>{{ l.description }}</b>{% if l.brand_model %} · {{ l.brand_model }}{% endif %}
@@ -21,14 +24,25 @@
   <input type="hidden" name="po_line_no" value="{{ l.line_no }}">
   {% if honey %}
     {# Honey in kilos: one container of what's left (change it to the real
-       weights); counted in containers / pails: that many, weight to fill. #}
-    {% set start = {'material_id': l.material_id or 'new', 'qty_per_box': ('%g'|format(l.remaining)) if kg_unit else '',
-                    'boxes': 1 if kg_unit else (l.remaining|round(0, 'ceil')|int or 1)} %}
+       weights); counted in containers / pails: that many, weight to fill;
+       in litres: one container, its net weight to fill. #}
+    {% set start = {'material_id': l.material_id or 'new', 'qty_per_box': ('%.10g'|format(l.remaining)) if kg_unit else '',
+                    'boxes': 1 if not l.by_container else (l.remaining|round(0, 'ceil')|int or 1)} %}
+  {% elif l.unit_kind == 'other' or l.unit_kind == 'pack' %}
+    {# Ordered by the box (or in a unit that can't be compared): how much is
+       in one is counted here, in the unit the item is stocked in. #}
+    {% set start = {'material_id': l.material_id, 'qty_per_box': '',
+                    'boxes': (l.remaining|round(0, 'ceil')|int) if l.unit_kind == 'pack' and l.remaining <= 100 else ''} %}
+    <p class="form-hint mb-sm">{% if l.unit_kind == 'pack' %}Ordered by the {{ l.unit }}: enter how many {{ l.stock_unit }} are in one, and how many came.{% else %}Ordered in {{ l.unit }} but stocked in {{ l.stock_unit }}: enter what came in {{ l.stock_unit }}.{% endif %}</p>
+  {% elif l.material_id in (pack_measured or []) %}
+    {# How much is in one box sets the recipe, so it is counted, not guessed. #}
+    {% set start = {'material_id': l.material_id, 'qty_per_box': '', 'boxes': ''} %}
+    <p class="form-hint mb-sm">Count what is in one box or sack and how many came: recipes use this figure.</p>
   {% else %}
-    {% set start = {'material_id': l.material_id or 'new', 'qty_per_box': '%g'|format(l.remaining), 'boxes': 1} %}
+    {% set start = {'material_id': l.material_id or 'new', 'qty_per_box': '%.10g'|format(l.remaining_stock if l.remaining_stock is number else l.remaining), 'boxes': 1} %}
   {% endif %}
   {{ item_fields(sent or start, materials, categories, category_of, track_labels, conditions,
-                 locked={'name': l.description, 'unit': 'kg' if honey else (l.unit or (mat.unit if mat else ''))},
+                 locked={'name': l.description, 'unit': 'kg' if honey else (l.stock_unit or l.unit)},
                  is_honey=is_honey) }}
 </div>
 {% endfor %}

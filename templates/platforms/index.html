@@ -37,7 +37,8 @@
       {% endfor %}
     </div>
     <form method="get" class="flex gap-sm">
-      {% for k in ('view', 'grain', 'range') %}<input type="hidden" name="{{ k }}" value="{{ {'view': view, 'grain': f.grain, 'range': f.range}[k] }}">{% endfor %}
+      {% for key, val in {'view': view, 'grain': f.grain, 'range': f.range, 'status': status, 'q': q}.items() if val %}<input type="hidden" name="{{ key }}" value="{{ val }}">{% endfor %}
+      {% if f.range == 'custom' %}<input type="hidden" name="from" value="{{ f['from'] }}"><input type="hidden" name="to" value="{{ f.to }}">{% endif %}
       <select name="platform" onchange="this.form.submit()" aria-label="Platform" style="width:auto">
         <option value="">All platforms</option>
         {% for p in platforms %}<option {{ 'selected' if f.platform == p }}>{{ p }}</option>{% endfor %}
@@ -73,7 +74,7 @@
   </div>
 
   <div class="card mb">
-    <div class="card-title">Net sales, {{ dict(grains)[f.grain]|lower }} <span class="muted">— hover a column for the amounts</span></div>
+    <div class="card-title">Net sales, {{ dict(grains)[f.grain]|lower }} <span class="muted">— {% if chart_of %}latest 36 of {{ chart_of }}; the table has them all · {% endif %}hover a column for the amounts</span></div>
     {% if series|length > 1 %}
     <div class="legend">{% for s in series %}<span><i style="background:{{ colors[s] }}"></i>{{ s }}</span>{% endfor %}</div>
     {% endif %}
@@ -107,7 +108,7 @@
         <tbody>
           {% for p in report.periods|reverse %}
           <tr>
-            <td>{{ p.label }}{% if f.grain in ('day', 'week') %} <span class="cell-sub">{{ p.key }}</span>{% endif %}</td>
+            <td>{{ p.label }}{% if not p.key %} <span class="cell-sub">the file gave no readable date</span>{% elif f.grain in ('day', 'week') %} <span class="cell-sub">{{ p.key }}</span>{% endif %}</td>
             {% for s in series %}<td class="num">{{ p.by_platform.get(s, 0)|peso if p.by_platform.get(s) else '—' }}</td>{% endfor %}
             <td class="num"><b>{{ p.net|peso }}</b></td><td class="num">{{ p.orders }}</td><td class="num">{{ p.units|qty }}</td><td class="num">{{ p.aov|peso }}</td>
           </tr>
@@ -171,6 +172,7 @@
   </div>
   <form method="get" class="toolbar">
     {% for key, val in {'view': view, 'grain': f.grain, 'range': f.range, 'platform': f.platform}.items() %}<input type="hidden" name="{{ key }}" value="{{ val }}">{% endfor %}
+    {% if f.range == 'custom' %}<input type="hidden" name="from" value="{{ f['from'] }}"><input type="hidden" name="to" value="{{ f.to }}">{% endif %}
     <div class="chip-choices">
       <label class="chip-choice"><input type="radio" name="status" value="" {{ 'checked' if not status }} onchange="this.form.submit()"><span>All</span></label>
       {% for g in status_groups %}<label class="chip-choice"><input type="radio" name="status" value="{{ g }}" {{ 'checked' if status == g }} onchange="this.form.submit()"><span>{{ g }}</span></label>{% endfor %}
@@ -203,7 +205,7 @@
 
 {% elif view == 'uploads' %}
   <div class="flex-between mb">
-    <p class="muted" style="margin:0">Every file uploaded. Removing an upload removes the sales it added.</p>
+    <p class="muted" style="margin:0">Every file uploaded, with the net sales of the orders in it as they are now. Removing an upload removes the sales that no other upload has.</p>
     {% if is_admin %}<a class="btn btn-ghost btn-sm" href="{{ url_for('platforms.template_list') }}">Column templates (advanced)</a>{% endif %}
   </div>
   <div class="queue">

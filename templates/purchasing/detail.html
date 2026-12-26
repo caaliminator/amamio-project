@@ -18,24 +18,24 @@
 </div>
 
 {% if can_approve %}
-<div class="next-action">
+<div class="next-action" data-whats-next>
   {% if stage == 'initial' %}
-  <div class="next-action-text"><b>Next: check this PO (initial approval)</b><span>You sign it as Checked by; the Super Admin then gives the final approval.</span></div>
+  <div class="next-action-text"><b>Next: check this PO (initial approval)</b><span>{{ page_next.text }} You sign it as Checked by.</span></div>
   {% else %}
-  <div class="next-action-text"><b>Next: final approval</b><span>Checked by {{ po.checked_by_name or 'the Admin' }}. You sign it as Approved by; it is then issued: printed for {{ po.supplier_name }} and posted to its ledger.</span></div>
+  <div class="next-action-text"><b>Next: final approval</b><span>{{ page_next.text }} You sign it as Approved by, and it is posted to the ledger of {{ po.supplier_name }}.</span></div>
   {% endif %}
   <form method="post" action="{{ url_for('purchasing.approve', po_id=po.id) }}">
     <button class="btn btn-primary" type="submit">{{ 'Check and approve' if stage == 'initial' else 'Give final approval' }}</button>
   </form>
 </div>
 {% elif stage %}
-<div class="next-action">
-  <div class="next-action-text"><b>Waiting for {{ waiting_on }}</b><span>{% if po.checked_by_name %}Checked by {{ po.checked_by_name }}. {% endif %}They have been notified.</span></div>
+<div class="next-action" data-whats-next>
+  <div class="next-action-text"><b>Waiting for {{ waiting_on }}</b><span>{{ page_next.text }}</span></div>
 </div>
 {% elif po.status == 'Approved' %}
 {% set waiting = lines | selectattr('pending') | list %}
-<div class="next-action">
-  <div class="next-action-text"><b>Waiting for the delivery</b><span>The Receiving Team Head receives it against this PO. Once everything ordered passes inspection, the PO is marked delivered by itself. If the supplier sent less and nothing more is coming, close it here.</span></div>
+<div class="next-action" data-whats-next>
+  <div class="next-action-text"><b>Waiting for the delivery</b><span>{{ page_next.text }} The PO is marked delivered by itself once everything ordered passes inspection.</span></div>
   {% if not waiting and can('po_prepare') %}
   <form method="post" action="{{ url_for('purchasing.delivered', po_id=po.id) }}"
         data-confirm="Close PO {{ po.po_no }} as delivered with what has been received so far?">

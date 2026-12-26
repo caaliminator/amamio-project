@@ -41,7 +41,7 @@
         <div class="form-row" style="margin:0;max-width:520px">
           <label class="form-label" for="supplier_id">Supplier / beekeeper</label>
           <select id="supplier_id" name="supplier_id" data-typable>
-            <option value="">Not listed</option>
+            <option value="" id="supNone">Not listed</option>
             {% if honey_suppliers %}
             <optgroup label="Supply honey">
               {% for s in honey_suppliers %}<option value="{{ s.id }}" {{ 'selected' if form.supplier_id == s.id|string }}>{{ s.name }}</option>{% endfor %}
@@ -71,7 +71,7 @@
           <div class="form-row">
             <label class="form-label" for="count">Number of containers <span class="req">*</span></label>
             <div class="big-field">
-              <input type="number" id="count" name="count" min="1" max="50" step="1" required inputmode="numeric" value="{{ form.count or 1 }}">
+              <input type="number" id="count" name="count" min="1" max="100" step="1" required inputmode="numeric" value="{{ form.count or 1 }}">
               <span class="unit">pcs</span>
             </div>
           </div>
@@ -103,6 +103,15 @@
         </div>
       </div>
 
+      <div class="hq-section">
+        <div class="hq-head"><span class="hq-num"></span>
+          <div><div class="hq-title">Where it was harvested</div>
+            <div class="hq-sub">Leave blank what you don't know. It can still be added at the inspection.</div></div>
+        </div>
+        {% from "honey/_origin.html" import origin_fields %}
+        {{ origin_fields(form, origins) }}
+      </div>
+
     </div>
   </section>
 
@@ -124,6 +133,16 @@
     var r = form.querySelector("[name=source]:checked"), own = !r || r.value === "Own harvest";
     sup.hidden = own;
     select.disabled = own;
+    // Honey bought from a supplier names an approved one.
+    var none = bought() ? "Choose the supplier…" : "Not listed";
+    document.getElementById("supNone").textContent = none;
+    // The search box app.js puts in front of the list.
+    var box = document.getElementById("supplier_id_search");
+    if (box) box.placeholder = box.closest(".combo").__options[0].l = none;
+  }
+  function bought() {
+    var r = form.querySelector("[name=source]:checked");
+    return !!r && r.value === "Supplier delivery";
   }
   // "3 containers × 25 kg = 75 kg of honey"
   function syncTotal() {
@@ -134,6 +153,11 @@
   form.addEventListener("change", function (e) { if (e.target.name === "source") syncSource(); });
   form.addEventListener("input", syncTotal);
   document.getElementById("detailsStep").addEventListener("wz:enter", function () { syncSource(); syncTotal(); });
+  document.getElementById("detailsStep").addEventListener("wz:validate", function (e) {
+    if (!bought() || select.value) return;
+    e.preventDefault();
+    e.detail.message = "Choose the supplier this honey came from.";
+  });
   syncSource();
   syncTotal();
 })();

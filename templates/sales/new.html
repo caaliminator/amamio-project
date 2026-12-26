@@ -19,14 +19,14 @@
           <option value="" disabled selected>Choose a product…</option>
           {% for p in products %}
           <option value="{{ p.id }}" data-stock="{{ p.stock_qty }}" data-unit="{{ p.unit }}">
-            {{ p.name }}{% if p.variant %} ({{ p.variant }}){% endif %} — {{ p.stock_qty }} {{ p.unit }} in stock
+            {{ p.label }} — {{ p.stock_qty|qty }} {{ p.unit }} in stock
           </option>
           {% endfor %}
         </select>
       </div>
       <div class="form-row">
         <label class="form-label" for="qty">Quantity</label>
-        <input id="qty" name="qty" type="number" step="any" min="0.0001" required>
+        <input id="qty" name="qty" type="number" step="1" min="1" required>
         <span class="muted" id="stockHint"></span>
       </div>
       <div class="form-row">
@@ -41,7 +41,7 @@
   <div class="card">
     <div class="card-title">How it works</div>
     <ol class="muted" style="padding-left:1.2rem;line-height:1.7">
-      <li>Pick a finished product and quantity.</li>
+      <li>Pick a finished product and quantity, for a campaign, a sample or a booth. Not for orders to pack: the packing team asks for those on a packing request.</li>
       <li>Your request goes to the Admin as <strong>Pending Approval</strong>.</li>
       <li>Once approved, the Production team fulfils it from finished-goods stock.</li>
       <li>You are notified when it is approved and again when it is fulfilled.</li>

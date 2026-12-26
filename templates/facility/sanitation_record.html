@@ -17,10 +17,10 @@
 </div>
 
 {% if rec.open_count %}
-<div class="next-action">
+<div class="next-action" data-whats-next>
   <div class="next-action-text">
     <b>Next: take care of {{ rec.open_areas|map(attribute='location')|join(', ') }}</b>
-    <span>When the action has been undertaken, enter the date below to close it.</span>
+    <span>The Assets Maintenance Head or the Production Team Head enters the date below once it is done.</span>
   </div>
 </div>
 {% endif %}

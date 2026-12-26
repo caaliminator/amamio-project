@@ -42,6 +42,12 @@ def _filters():
     preset = request.args.get("range") or ""
     date_from = request.args.get("from") or ""
     date_to = request.args.get("to") or ""
+    if not services.valid_day(date_from):       # a date nobody has: 2026-02-31
+        date_from = ""
+    if not services.valid_day(date_to):
+        date_to = ""
+    if date_from and date_to and date_from > date_to:
+        date_from, date_to = date_to, date_from
     if preset and preset != "custom":
         date_from, date_to, label = ps.range_for(preset)
     elif date_from or date_to:
@@ -58,10 +64,11 @@ def _filters():
 def _import_rows():
     imports = sorted(db.read("platform_imports"),
                      key=lambda i: i.get("imported_at", ""), reverse=True)
+    nets = ps.upload_nets()
     return [{
         "id": i["id"], "platform": i.get("platform"),
         "filename": i.get("filename"), "rows_imported": i.get("rows_imported"),
-        "duplicates": i.get("duplicates"), "net_amount": i.get("net_amount"),
+        "duplicates": i.get("duplicates"), "net_amount": nets.get(i["id"], 0.0),
         "period_from": i.get("period_from"), "period_to": i.get("period_to"),
         "message": i.get("message"), "status": i.get("status"),
         "imported_by": services.user_name(i.get("imported_by")),
@@ -78,8 +85,8 @@ def index():
         view = "overview"
     report = ps.sales_report(f["platform"], f["from"], f["to"], f["grain"])
     series = [p for p in ps.PLATFORMS if p in report["present"]]
-    chart = charts.stacked_columns(report["periods"][-36:], series,
-                                   ps.PLATFORM_COLORS)
+    dated = [p for p in report["periods"] if p["key"]]
+    chart = charts.stacked_columns(dated[-36:], series, ps.PLATFORM_COLORS)
     platform_bars = charts.hbars(report["platforms"], "platform", "net",
                                  color_key="color")
     product_bars = charts.hbars(report["products"], "name", "net", limit=8,
@@ -115,7 +122,8 @@ def index():
         export_url=url_for("platforms.export_csv",
                            **{k: v for k, v in export_args.items() if v}),
         **_index_context(f, view, report, series, chart, platform_bars,
-                         product_bars, orders, status, link))
+                         product_bars, orders, status, link),
+        chart_of=len(dated) if len(dated) > 36 else 0)
 
 
 def _index_context(f, view, report, series, chart, platform_bars, product_bars,
@@ -225,14 +233,15 @@ def upload_detail(import_id):
     record = next((r for r in _import_rows() if r["id"] == import_id), None)
     if not record:
         abort(404)
-    rows = [r for r in db.read("platform_sales") if r.get("import_id") == import_id]
+    rows = [r for r in db.read("platform_sales") if import_id in ps.upload_ids(r)]
+    added = [r for r in rows if ps.upload_ids(r) == [import_id]]
     counted = [r for r in rows if ps._group_of(r) in ps.COUNTED_GROUPS]
     return render_template("platforms/upload_detail.html", record=record,
-                           rows=rows, counted=counted,
+                           rows=rows, counted=counted, only_here=len(added),
                            colors=ps.PLATFORM_COLORS,
                            net=round(sum(services._to_float(r.get("net_amount"))
                                          for r in counted), 2),
-                           orders=len({r.get("order_ref") for r in counted}))
+                           orders=len({ps.order_key(r) for r in counted}))
 
 
 @platforms_bp.route("/uploads/<int:import_id>/delete", methods=["POST"])

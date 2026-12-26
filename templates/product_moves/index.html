@@ -55,7 +55,7 @@
   {% for p in products %}
     {% set low = is_low(p) %}
     {% call ct_row(key, search=p.name ~ ' ' ~ (p.sku or '') ~ ' ' ~ group, data={'stock': 'Low' if low else 'OK'}) %}
-      {{ ct_lead('box', p.name, code=p.sku or '') }}
+      {{ ct_lead('box', p.label, code=p.sku or '') }}
       <div role="cell" class="prt-num">{{ p.stock_qty|qty(p.unit) }}</div>
       <div role="cell">{% if low %}<span class="st-chip tone-red">LOW</span>{% else %}<span class="st-chip tone-green-soft">OK</span>{% endif %}</div>
       <div role="cell" class="prt-cell-end" style="gap:6px">

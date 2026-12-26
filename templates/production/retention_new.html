@@ -27,10 +27,14 @@
           <option value="">Choose a batch…</option>
           {% for b in batches %}
           <option value="{{ b.id }}" data-prod="{{ b.production_date }}" data-exp="{{ b.expiry_date }}"
-                  data-product="{{ b.product_id }}" {{ 'selected' if form.batch_record_id == b.id|string }}>
+                  data-sizes='{{ b.sizes|tojson }}' {{ 'selected' if form.batch_record_id == b.id|string }}>
             {{ b.batch_no }} — {{ b.product_name }} ({{ b.production_date }}{% if b.disposition %}, {{ b.disposition }}{% endif %})</option>
           {% endfor %}
         </select>
+      </div>
+      <div class="form-row" id="sizeRow" hidden>
+        <label class="form-label" for="output_id">Which size? <span class="req">*</span></label>
+        <select id="output_id" name="output_id" required disabled data-first="{{ form.output_id or '' }}"></select>
       </div>
     </div>
   </section>
@@ -115,6 +119,21 @@
     var src = (sel.form.querySelector("[name=source]:checked") || {}).value;
     return "<dt>Source</dt><dd>" + (src === "batch" ? "A batch record" : "Typed batch no.") + "</dd>";
   };
+  // A batch that filled several sizes: which one is the sample?
+  var sizeRow = document.getElementById("sizeRow"), size = document.getElementById("output_id");
+  function syncSizes() {
+    var opt = sel.options[sel.selectedIndex];
+    var sizes = JSON.parse((opt && opt.getAttribute("data-sizes")) || "[]");
+    size.innerHTML = '<option value="">Choose the size…</option>';
+    sizes.forEach(function (s) {
+      size.add(new Option(s.name + " (" + s.made + " " + s.unit + " made)", s.id));
+    });
+    size.value = size.getAttribute("data-first") || "";
+    size.setAttribute("data-first", "");
+    sizeRow.hidden = size.disabled = sizes.length < 2;
+  }
+  sel.addEventListener("change", syncSizes);
+  syncSizes();
   // Fill the dates from the chosen batch (once per batch, so edits stick).
   document.getElementById("datesStep").addEventListener("wz:enter", function () {
     var form = sel.form;

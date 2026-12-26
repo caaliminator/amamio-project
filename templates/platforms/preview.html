@@ -24,11 +24,30 @@
 
   <div class="next-action">
     <div class="next-action-text">
-      <b><span class="swatch" style="background:{{ colors.get(template.platform, colors['Other']) }}"></span>{{ template.platform }} · {{ result.new }} new line(s){% if result.already %}, {{ result.already }} already uploaded{% endif %}</b>
+      <b><span class="swatch" style="background:{{ colors.get(template.platform, colors['Other']) }}"></span>{{ template.platform }} · {{ result.new }} new line(s){% if result.updated %}, {{ result.updated }} to update{% endif %}{% if result.already %}, {{ result.already }} already uploaded{% endif %}</b>
       <span>{% if result.period_from %}Orders from {{ result.period_from }} to {{ result.period_to }} · {% endif %}{{ result.orders }} order(s), {{ result.units|qty }} item(s), {{ result.net|peso }} net</span>
     </div>
   </div>
 
+  {% set about = result.about %}
+  {% if about.no_date or about.date_order or about.unread or about.unknown or about.copies or about.skipped or about.not_orders or about.discounts or about.counted.lines or about.beside or about.moved %}
+  <div class="card mb">
+    <div class="card-title">Check these first</div>
+    <ul class="small" style="margin:0;padding-left:18px">
+      {% if about.no_date %}<li>{{ about.no_date }} line(s) have no readable date. They count under "No date", not in a week or month.</li>{% endif %}
+      {% if about.date_order %}<li>Dates like 10/04/2026 can be read two ways. They were read as {{ 'month/day' if about.date_order == 'month' else 'day/month' }}: check the period above.</li>{% endif %}
+      {% if about.unread %}<li>{{ about.unread|length }} number(s) could not be read and count as 0: {{ about.unread[:3]|join('; ') }}{{ '…' if about.unread|length > 3 }}</li>{% endif %}
+      {% if about.unknown %}<li>Statuses the system doesn't know, counted as In progress: {% for name, n in about.unknown[:8] %}{{ name }} ({{ n }}){{ ', ' if not loop.last }}{% endfor %}.</li>{% endif %}
+      {% if about.copies %}<li>{{ about.copies }} line(s) are an exact copy of another line and are left out.</li>{% endif %}
+      {% if about.skipped %}<li>{{ about.skipped }} line(s) have no order reference and are left out.</li>{% endif %}
+      {% if about.not_orders %}<li>{{ about.not_orders|length }} row(s) are not an order (a total, or a text about the columns) and are left out: {{ about.not_orders[:3]|join('; ') }}{{ '…' if about.not_orders|length > 3 }}</li>{% endif %}
+      {% if about.counted.lines %}<li>{{ about.counted.lines }} line(s) are left out, because their order already counts from another kind of report ({{ about.counted.files|join(', ') or 'an earlier upload' }}): {{ about.counted.refs[:3]|join(', ') }}{{ '…' if about.counted.refs|length > 3 }}. To count them from this file instead, remove that upload first, then upload this file again.</li>{% endif %}
+      {% if about.discounts %}<li>The discount or subtotal of {{ about.discounts|length }} order(s) does not match the lines, so the lines keep their own price: {{ about.discounts[:3]|join(', ') }}{{ '…' if about.discounts|length > 3 }}</li>{% endif %}
+      {% if about.beside %}<li>{{ about.beside|length }} order number(s) already exist with another order date: {{ about.beside[:3]|join(', ') }}{{ '…' if about.beside|length > 3 }}. They are saved as other orders, for example from a second store.</li>{% endif %}
+      {% if about.moved %}<li>{{ about.moved|length }} order(s) saved before get another date: {{ about.moved[:3]|join('; ') }}{{ '…' if about.moved|length > 3 }}. If these are other orders with the same number, give them their own number in the file first.</li>{% endif %}
+    </ul>
+  </div>
+  {% endif %}
   <div class="figures mb">
     {% for g, n in result.groups.items() %}
     <div class="figure {{ 'is-bad' if g in ('Cancelled', 'Returned') }}"><div class="figure-label">{{ g }}</div><div class="figure-value">{{ n }}<small>line(s)</small></div></div>
@@ -44,7 +63,7 @@
         <tbody>
           {% for r in result.sample %}
           <tr>
-            <td class="nowrap">{{ r.order_date }}</td><td class="small">{{ r.order_ref }}</td>
+            <td class="nowrap">{{ r.order_date or 'No date' }}</td><td class="small">{{ r.order_ref }}</td>
             <td class="wrap">{{ product_names.get(r.product_id) or r.product_name or '—' }}{% if r.product_name and product_names.get(r.product_id) %}<span class="cell-sub">{{ r.product_name }}</span>{% endif %}</td>
             <td class="num">{{ r.qty|qty }}</td><td class="num">{{ r.net_amount|peso }}</td>
             <td>{{ r.status_group }}<span class="cell-sub">{{ r.order_status }}</span></td>
@@ -55,7 +74,7 @@
     </div>
   </div>
 
-  {% if result.already %}<p class="muted small">Lines uploaded before are not added twice — if their status or amount changed in this newer export, they are updated.</p>{% endif %}
+  {% if result.already or result.updated %}<p class="muted small">Lines uploaded before are not added twice — if their status or amount changed in this newer export, they are updated.</p>{% endif %}
 
   <form method="post" class="wz-nav">
     <input type="hidden" name="file" value="{{ filename }}">
@@ -63,7 +82,7 @@
     <input type="hidden" name="template_id" value="{{ template.id }}">
     <a class="btn btn-ghost btn-back" href="{{ url_for('platforms.upload', platform=platform) }}">{{ icon('arrow-left', 15) }} Back</a>
     <span class="wz-spacer"></span>
-    {% if not result.missing %}<button class="btn btn-primary" type="submit">Save {{ result.new }} line(s)</button>{% endif %}
+    {% if not result.missing %}<button class="btn btn-primary" type="submit">{% if result.updated %}Save {{ result.new }} new, update {{ result.updated }}{% else %}Save {{ result.new }} line(s){% endif %}</button>{% endif %}
   </form>
 
   <details class="mt">

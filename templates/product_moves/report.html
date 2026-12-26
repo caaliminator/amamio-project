@@ -79,7 +79,7 @@
     </tbody>
   </table>
   {% if r.mismatches %}
-  <div class="doc-callout" style="border-left-color:#b42318"><b>⚠ {{ r.mismatches }} product(s):</b> the stock ledger doesn't add up to the current stock figure, so the balance goes below zero. A starting stock or an older movement was never recorded. Correct the stock with a count adjustment to fix it.</div>
+  <div class="doc-callout" style="border-left-color:#b42318"><b>⚠ {{ r.mismatches }} product(s):</b> the stock ledger doesn't add up to the current stock figure, so the balance goes below zero. The starting stock from before the first movement was never recorded, so an opening balance before that date can't be relied on.</div>
   {% endif %}
   <p class="doc-note">Opening = stock at the start of the first day · Closing = stock at the end of the last day. IN / OUT come from the stock ledger: production, packing, sales, returns, count adjustments and Products In / Out.</p>
   {{ doc_signoff(['Prepared by', 'Checked by', 'Approved by']) }}

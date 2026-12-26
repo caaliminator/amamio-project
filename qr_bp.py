@@ -18,6 +18,8 @@ from flask import (Blueprint, Response, abort, flash, jsonify, redirect,
 from markupsafe import escape
 
 import db
+import notifications
+import packing_service
 import services
 from security import can, current_user, module_required
 
@@ -65,6 +67,8 @@ def resolve_token(token):
         if status == services.BOX_AWAITING and can(user, "inspection"):
             url = url_for("receiving.inspect", box_id=box["id"])
             action = "Inspect & clean this box"
+        if not any(can(user, module) for module in ("receiving", "inspection")):
+            url, action = url_for("qr.scan"), "Only receiving and inspection open boxes"
         unit = box.get("unit") or ""
         return {
             "ok": True, "kind": "box", "token": token, "record": box,
@@ -96,10 +100,11 @@ def resolve_token(token):
         action = "Open this container"
         if status == "Pending QC":
             action = "Check moisture & appearance"
-        elif status in services.QC_RESULTS and services._to_float(
-                container.get("remaining_kg",
-                              container.get("net_weight_kg"))) > 0:
+        elif status in services.QC_RESULTS and services.honey_available(container) > 0:
             action = "Send to a product"
+        url = url_for("honey.container", container_id=container["id"])
+        if not can(current_user(), "honey"):
+            url, action = url_for("qr.scan"), "Only the honey inspection opens containers"
         return {
             "ok": True, "kind": "container", "token": token,
             "record": container,
@@ -108,10 +113,12 @@ def resolve_token(token):
             "subtitle": "Container %s · %s" % (token,
                                               container.get("batch_ref") or ""),
             "status": status, "action": action,
-            "url": url_for("honey.container", container_id=container["id"]),
+            "url": url,
             "details": [
                 ("Source", container.get("supplier_name") or container.get("source")),
                 ("Received", container.get("received_date")),
+                ("Harvest location", container.get("harvest_location") or None),
+                ("Tree type", container.get("tree_type") or None),
                 ("Moisture", ("%s %%" % container.get("moisture_pct"))
                  if container.get("moisture_pct") is not None else None),
                 ("Appearance", container.get("appearance")),
@@ -127,8 +134,9 @@ def resolve_token(token):
         action = {"In Progress": "Finish packing",
                   "Packed": "Disburse or hand to courier"}.get(
                       run.get("status"), "Open this packing run")
-        if not can(current_user(), "packing"):
-            # Packing runs are opened by the packing team only.
+        mine = packing_service.may_open_run(current_user(), run)
+        if not can(current_user(), "packing") or not mine:
+            # Packing runs are opened by the packing team they belong to.
             return {
                 "ok": True, "kind": "packing", "token": token, "record": run,
                 "title": "Packing %s — %s item(s)" % (
@@ -136,7 +144,8 @@ def resolve_token(token):
                 "subtitle": "Run %s · packed by %s" % (token,
                                                        run.get("packer_name") or "—"),
                 "status": run.get("status"), "url": url_for("qr.scan"),
-                "action": "Only the packing team opens packing runs",
+                "action": ("Only the packing team opens packing runs" if mine
+                           else "This run belongs to another packing team"),
                 "details": [("Pack date", run.get("pack_date")),
                             ("Courier", run.get("courier")),
                             ("Tracking no.", run.get("tracking_no"))],
@@ -173,13 +182,15 @@ def resolve_token(token):
                 "message": "No item on request #%s matches %s."
                            % (request_id, token)}
     material = db.get("raw_materials", item.get("material_id")) or {}
+    url, action = url_for("requests.detail", id=request_id), "Open the request — receive the goods at the Receiving Area"
+    if not notifications.may_open(current_user(), url):
+        url, action = url_for("qr.scan"), "Only its requester and the admins open this request"
     return {
         "ok": True, "kind": "purchase", "token": token, "record": item,
         "title": "Purchase request #%s" % request_id,
         "subtitle": material.get("name") or item.get("name") or "",
         "status": item.get("status"),
-        "url": url_for("requests.detail", id=request_id),
-        "action": "Open the request — receive the goods at the Receiving Area",
+        "url": url, "action": action,
         "details": [
             ("Item", material.get("name") or item.get("name")),
             ("Requested", item.get("requested_qty")),
@@ -214,6 +225,8 @@ def go():
     if not result.get("ok"):
         flash(result.get("message"), "error")
         return redirect(url_for("qr.scan"))
+    if result["url"] == url_for("qr.scan"):     # a page of another team
+        flash("%s: %s." % (result["title"], result["action"]), "error")
     return redirect(result["url"])
 
 

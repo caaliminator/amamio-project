@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Add an expense{% endblock %}
+{% block content %}
+{% set back = url_for('expenses.index') %}
+<a class="back-link" href="{{ back }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Expenses</span></a>
+
+<form method="post" enctype="multipart/form-data" class="wizard" data-wizard id="expenseForm"
+      data-wizard-start="{{ start }}" data-submit-label="Add the expense" data-cancel="{{ back }}">
+
+  <section class="wz-step" data-title="What was it for?" data-hint="Not for anything bought through a purchase order: that is counted already.">
+    <div class="wz-body">
+      <div class="form-row">
+        <div class="form-label">Category <span class="req">*</span></div>
+        <div class="chip-choices" data-review-label="Category">
+          {% for c, hint in categories %}
+          <label class="chip-choice" title="{{ hint }}"><input type="radio" name="category" value="{{ c }}" data-hint-text="{{ hint }}" required {{ 'checked' if form.category == c }}><span>{{ c }}</span></label>
+          {% endfor %}
+        </div>
+        <div class="form-hint" id="categoryHint"></div>
+      </div>
+      <div class="form-row">
+        <label class="form-label" for="description">What was it? <span class="req">*</span></label>
+        <input type="text" id="description" name="description" maxlength="160" required value="{{ form.description or '' }}"
+               placeholder="e.g. Dishwashing liquid, October electricity bill">
+      </div>
+    </div>
+  </section>
+
+  <section class="wz-step" data-title="How much, and when?">
+    <div class="wz-body">
+      <div class="form-grid cols-2">
+        <div class="form-row">
+          <label class="form-label" for="amount">Total amount (₱) <span class="req">*</span></label>
+          <input type="number" id="amount" name="amount" min="0.01" step="0.01" inputmode="decimal" required value="{{ form.amount or '' }}" placeholder="0.00">
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="spent_on">Date <span class="req">*</span></label>
+          <input type="date" id="spent_on" name="spent_on" required min="{{ oldest }}" max="{{ today }}" value="{{ form.spent_on or today }}">
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="qty">Quantity</label>
+          <input type="number" id="qty" name="qty" min="0" step="any" inputmode="decimal" value="{{ form.qty or '' }}" placeholder="Optional">
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="unit">Unit</label>
+          <input type="text" id="unit" name="unit" maxlength="20" value="{{ form.unit or '' }}" placeholder="e.g. gal, day, trip">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wz-step" data-title="Who was paid?" data-hint="All optional. A picture of the receipt helps later.">
+    <div class="wz-body">
+      <div class="form-grid cols-2">
+        <div class="form-row">
+          <label class="form-label" for="payee">Paid to</label>
+          <input type="text" id="payee" name="payee" maxlength="120" list="payees" autocomplete="off" value="{{ form.payee or '' }}" placeholder="Store, company or person">
+          <datalist id="payees">{% for p in payees %}<option value="{{ p }}"></option>{% endfor %}</datalist>
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="reference">Receipt or bill no.</label>
+          <input type="text" id="reference" name="reference" maxlength="80" value="{{ form.reference or '' }}">
+        </div>
+      </div>
+      <label class="dropzone" data-dropzone>
+        <input type="file" name="receipt" accept="image/*,application/pdf,.pdf">
+        <span class="dropzone-empty">{{ icon('paperclip', 22) }}<span><b>Attach the receipt</b><small>JPG, PNG or PDF, under 10 MB</small></span></span>
+        <span class="dropzone-chosen" hidden><span class="dropzone-thumbs"></span><span><b data-name></b><small>Click to choose another file</small></span></span>
+      </label>
+      <div class="form-row mt">
+        <label class="form-label" for="notes">Notes</label>
+        <textarea id="notes" name="notes" rows="2" maxlength="600">{{ form.notes or '' }}</textarea>
+      </div>
+    </div>
+  </section>
+
+  <section class="wz-step" data-title="Check and save" data-review>
+    <div class="wz-body"></div>
+  </section>
+</form>
+
+<script>
+(function () {
+  var form = document.getElementById("expenseForm"), hint = document.getElementById("categoryHint");
+  function sync() {
+    var c = form.querySelector("[name=category]:checked");
+    hint.textContent = c ? c.getAttribute("data-hint-text") : "";
+  }
+  form.addEventListener("change", sync);
+  sync();
+})();
+</script>
+{% endblock %}

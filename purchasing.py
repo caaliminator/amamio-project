@@ -11,6 +11,7 @@ from flask import (Blueprint, abort, flash, redirect, render_template,
                    request, url_for)
 
 import db
+import next_step
 import purchasing_service as pur
 import services
 import supplier_service as sups
@@ -19,7 +20,7 @@ from security import can, current_user, module_required
 purchasing_bp = Blueprint("purchasing", __name__)
 
 LINE_KEYS = ("pr_item_id", "include", "brand_model", "qty",
-             "unit", "unit_price", "requested_delivery", "remarks")
+             "unit", "unit_price", "free", "requested_delivery", "remarks")
 
 
 # The Purchase Orders page: a tab per stage, each a table of PO cards.
@@ -61,7 +62,9 @@ def po_card_row(po, user):
              for n, i in enumerate(lines)]
     pay = pur.po_payment_summary(po)
     status = po.get("status") or ""
-    paid_state = ("Paid" if pay["issued"] and pay["balance"] <= 0.005 and pay["paid"] > 0
+    paid_state = ("" if status == pur.PO_CANCELLED
+                  else "Nothing to pay" if pay["issued"] and total <= 0.005
+                  else "Paid" if pay["issued"] and pay["balance"] <= 0.005 and pay["paid"] > 0
                   else "Partly paid" if pay["paid"] > 0.005 else "Unpaid")
     return {
         "id": po["id"], "po_no": po.get("po_no") or "PO #%d" % po["id"],
@@ -184,7 +187,7 @@ def _po_start_values(po):
     """A cancelled PO's header and totals, as form values to start from."""
     def number(v):
         v = services._to_float(v)
-        return ("%g" % v) if v else ""
+        return ("%.10g" % round(v, 2)) if v else ""
     values = {k: po.get(k) or "" for k in (
         "supplier_tin", "supplier_address", "supplier_contact_person",
         "supplier_contact", "supplier_type", "supplier_reference",
@@ -249,7 +252,10 @@ def new():
     prev, start_from, prev_lines = _cancelled_po(req), {}, {}
     if prev:
         start_from = _po_start_values(prev)
-        prev_lines = {str(it["pr_item_id"]): it for it in prev.get("items") or []}
+        wanted = {it["item_id"]: it for it in items}
+        # again: how much of the line to order now (None: not known).
+        prev_lines = {str(it["pr_item_id"]): dict(it, again=pur.qty_again(req, wanted[it["pr_item_id"]], it))
+                      for it in prev.get("items") or [] if it.get("pr_item_id") in wanted}
         directory = db.get("suppliers", prev.get("supplier_id")) if prev.get("supplier_id") else None
         if directory and services.supplier_approved(directory):
             suggested = directory
@@ -300,7 +306,7 @@ def detail(po_id):
         (s["id"] for s in db.read("suppliers")
          if (s.get("name") or "").strip().lower()
          == (po.get("supplier_name") or "").strip().lower()), None)
-    return render_template("purchasing/detail.html", po=po, req=req,
+    return render_template("purchasing/detail.html", page_next=next_step.purchase_order(po, current_user()), po=po, req=req,
                            lines=pur.lines_to_receive(po), deliveries=deliveries,
                            track=pur.po_track(po), me=current_user(),
                            stage=pur.approval_stage(po),
@@ -338,8 +344,14 @@ def delivered(po_id):
 @module_required("po_prepare")
 def cancel(po_id):
     po, err = pur.cancel_purchase_order(po_id, current_user())
-    flash(err or "PO %s cancelled — its items can be ordered again." % po["po_no"],
-          "error" if err else "success")
+    if err:
+        flash(err, "error")
+        return redirect(url_for("purchasing.detail", po_id=po_id))
+    req = db.get("purchase_requests", po.get("purchase_request_id")) or {}
+    on_po = {it.get("pr_item_id") for it in po.get("items") or []}
+    again = any(it["item_id"] in on_po for it in pur.orderable_items(req))
+    flash("PO %s cancelled%s" % (po["po_no"], " — its items can be ordered again." if again else
+                                 ". Everything it was for has already come in." if req else "."), "success")
     return redirect(url_for("purchasing.detail", po_id=po_id))
 
 

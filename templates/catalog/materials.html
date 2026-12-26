@@ -20,6 +20,7 @@
         <tr>
           <th>ID</th><th>Name</th><th>Category</th><th>Unit</th><th>Counted by</th>
           <th class="text-right">Stock</th><th class="text-right">Reorder level</th>
+          <th class="text-right">Unit cost</th>
           <th>Supplier</th><th>Expiry</th><th class="text-right">Actions</th>
         </tr>
       </thead>
@@ -35,12 +36,13 @@
           <td class="muted small">{{ track_labels.get(m.track_mode or 'weight') }}</td>
           <td class="text-right">
             {% if reorder > 0 and stock <= reorder %}
-              <span class="badge badge-danger">{{ '%g'|format(stock) }}</span>
+              <span class="badge badge-danger">{{ '%.10g'|format(stock) }}</span>
             {% else %}
-              {{ '%g'|format(stock) }}
+              {{ '%.10g'|format(stock) }}
             {% endif %}
           </td>
-          <td class="text-right">{{ '%g'|format(reorder) }}</td>
+          <td class="text-right">{{ '%.10g'|format(reorder) }}</td>
+          <td class="text-right">{% if m.byproduct %}<span class="muted">none, made from leftovers</span>{% elif m.cost is none %}<span class="muted">no price yet</span>{% else %}{{ m.cost|unitprice }}{% endif %}</td>
           <td class="muted">
             {%- for s in suppliers if s.id == m.supplier_id %}{{ s.name }}{% else %}—{% endfor -%}
           </td>
@@ -53,7 +55,7 @@
                     data-track="{{ m.track_mode or 'weight' }}"
                     data-stock="{{ stock }}" data-reorder="{{ reorder }}"
                     data-supplier="{{ m.supplier_id or '' }}"
-                    data-cost="{{ m.unit_cost or 0 }}"
+                    data-cost="{{ m.unit_cost or '' }}"
                     data-expiry="{{ m.expiry_date or '' }}">Edit</button>
           </td>
         </tr>
@@ -105,6 +107,7 @@
         <div class="form-row">
           <label class="form-label" for="m_stock">Stock quantity</label>
           <input id="m_stock" name="stock_qty" type="number" step="any" min="0" value="0">
+          <input type="hidden" name="stock_was" id="m_stock_was" value="">
         </div>
         <div class="form-row">
           <label class="form-label" for="m_reorder">Reorder level</label>
@@ -122,8 +125,10 @@
           </select>
         </div>
         <div class="form-row">
-          <label class="form-label" for="m_cost">Unit cost (₱)</label>
-          <input id="m_cost" name="unit_cost" type="number" step="any" min="0" value="0">
+          <label class="form-label" for="m_cost">Cost (₱) per <span id="m_cost_per">unit</span></label>
+          <input id="m_cost" name="unit_cost" type="number" step="any" min="0" placeholder="No price yet">
+          <input type="hidden" name="cost_unit" id="m_cost_unit">
+          <div class="form-hint" id="m_cost_hint" hidden></div>
         </div>
       </div>
       <div class="form-row">
@@ -131,7 +136,8 @@
         <input id="m_expiry" name="expiry_date" type="date">
       </div>
       <p class="muted" id="m_stock_note" style="display:none;">
-        Changing stock here records an inventory adjustment in the ledger.
+        Changing stock here records an inventory adjustment in the ledger. Changing kg to g (or L to mL)
+        converts the stock, the reorder level and the recipes.
       </p>
       <div class="flex gap" style="justify-content: flex-end;">
         <button class="btn btn-ghost" type="button" data-modal-close>Cancel</button>
@@ -143,6 +149,26 @@
 
 <script>
 (function () {
+  // The cost is for one unit: with another unit it has to be typed again.
+  var unit = document.getElementById("m_unit"), cost = document.getElementById("m_cost"),
+      per = document.getElementById("m_cost_unit"), hint = document.getElementById("m_cost_hint"),
+      saved = {};
+  function costUnit() {
+    var now = unit.value.trim(), same = now.toLowerCase() === (saved.unit || "").toLowerCase();
+    document.getElementById("m_cost_per").textContent = now || "unit";
+    if (same && !cost.value) cost.value = saved.cost || "";
+    if (!same && per.value !== now && cost.value) cost.value = "";
+    per.value = now;
+    hint.hidden = same || !saved.cost;
+    hint.textContent = "It was ₱" + saved.cost + " per " + saved.unit + ". Enter the cost per " + (now || "unit") + ".";
+    cost.required = !hint.hidden;
+  }
+  unit.addEventListener("change", costUnit);
+  // The supplier's search box shows the choice set here.
+  function syncSupplier() {
+    var s = document.getElementById("m_supplier");
+    if (s.__syncTypable) s.__syncTypable();
+  }
   document.addEventListener("click", function (e) {
     var btn = e.target.closest('[data-modal-open="materialModal"]');
     if (!btn) return;
@@ -155,10 +181,14 @@
     document.getElementById("m_unit").value = btn.getAttribute("data-unit") || "pc";
     document.getElementById("m_track").value = btn.getAttribute("data-track") || "weight";
     document.getElementById("m_stock").value = btn.getAttribute("data-stock") || "0";
+    document.getElementById("m_stock_was").value = btn.getAttribute("data-stock") || "0";
     document.getElementById("m_reorder").value = btn.getAttribute("data-reorder") || "0";
     document.getElementById("m_supplier").value = btn.getAttribute("data-supplier") || "";
-    document.getElementById("m_cost").value = btn.getAttribute("data-cost") || "0";
+    syncSupplier();
+    document.getElementById("m_cost").value = btn.getAttribute("data-cost") || "";
     document.getElementById("m_expiry").value = btn.getAttribute("data-expiry") || "";
+    saved = {unit: unit.value, cost: cost.value};
+    costUnit();
     if (mode === "edit") {
       title.textContent = "Edit material";
       note.style.display = "";
@@ -166,6 +196,24 @@
       title.textContent = "Add material";
       note.style.display = "none";
     }
+  });
+  // …/materials?edit=12 opens that material (a link on Material Prices).
+  // After an error it opens again with what was typed.
+  var typed = {{ form|tojson }};
+  document.addEventListener("DOMContentLoaded", function () {
+    var id = typed.id || new URLSearchParams(location.search).get("edit");
+    var edit = id && Array.prototype.filter.call(document.querySelectorAll('[data-modal-open="materialModal"]'),
+      function (b) { return b.getAttribute("data-id") === id; })[0];
+    if (edit) edit.click();
+    if (!edit || !("name" in typed)) return;
+    var form = document.getElementById("m_id").form, stock = document.getElementById("m_stock");
+    var was = document.getElementById("m_stock_was"), now = was.value;
+    Object.keys(typed).forEach(function (name) { if (form.elements[name]) form.elements[name].value = typed[name]; });
+    // The stock moved meanwhile: start again from the figure of now.
+    if (parseFloat(was.value) !== parseFloat(now)) stock.value = now;
+    was.value = now;
+    syncSupplier();
+    costUnit();
   });
 })();
 </script>

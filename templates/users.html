@@ -5,7 +5,7 @@
   <div>
     <h1 class="page-title">Users &amp; roles</h1>
     <p class="page-sub">
-      Five roles cover the business: Super Admin, Admin, and the three team heads.
+      Each account has one role. The role decides which pages it opens.
     </p>
   </div>
 </div>
@@ -34,19 +34,19 @@
     <div class="form-grid cols-3">
       <div class="form-row">
         <label class="form-label" for="first_name">First name <span class="req">*</span></label>
-        <input type="text" id="first_name" name="first_name" required maxlength="60">
+        <input type="text" id="first_name" name="first_name" required maxlength="60" value="{{ form.first_name or '' }}">
       </div>
       <div class="form-row">
         <label class="form-label" for="middle_name">Middle name</label>
-        <input type="text" id="middle_name" name="middle_name" maxlength="60">
+        <input type="text" id="middle_name" name="middle_name" maxlength="60" value="{{ form.middle_name or '' }}">
       </div>
       <div class="form-row">
         <label class="form-label" for="last_name">Last name <span class="req">*</span></label>
-        <input type="text" id="last_name" name="last_name" required maxlength="60">
+        <input type="text" id="last_name" name="last_name" required maxlength="60" value="{{ form.last_name or '' }}">
       </div>
       <div class="form-row">
         <label class="form-label" for="username">Username <span class="req">*</span></label>
-        <input type="text" id="username" name="username" required autocomplete="off">
+        <input type="text" id="username" name="username" required autocomplete="off" value="{{ form.username or '' }}">
       </div>
       <div class="form-row">
         <label class="form-label" for="password">Password <span class="req">*</span></label>
@@ -59,18 +59,18 @@
         <select id="role" name="role" required>
           {% for key in roles %}
             {% if key != 'super_admin' or can_manage_super %}
-              <option value="{{ key }}">{{ role_labels[key] }}</option>
+              <option value="{{ key }}" {{ 'selected' if form.role == key }}>{{ role_labels[key] }}</option>
             {% endif %}
           {% endfor %}
         </select>
       </div>
       <div class="form-row">
         <label class="form-label" for="email">Email</label>
-        <input type="email" id="email" name="email">
+        <input type="email" id="email" name="email" value="{{ form.email or '' }}">
       </div>
       <div class="form-row">
         <label class="form-label" for="phone">Phone</label>
-        <input type="tel" inputmode="tel" data-chars="phone" id="phone" name="phone" maxlength="30">
+        <input type="tel" inputmode="tel" data-chars="phone" id="phone" name="phone" maxlength="30" value="{{ form.phone or '' }}">
       </div>
     </div>
     {% if can_manage_super %}<p class="form-hint">Position, gender, birthdate, photo and e-signature are added on the user's profile after creating the account.</p>{% endif %}

@@ -30,9 +30,11 @@ against it → the Receiving Team Head records the delivery against the PO
 delivered once everything ordered has been accepted (or an admin closes it
 short).
 """
+import math
 from datetime import date
 
 import db
+import prices_service as prices
 import profiles
 import security
 import supplier_service as sups
@@ -55,7 +57,8 @@ UNITS = ["pc", "set", "box", "pack", "kg", "g", "L", "mL", "roll", "ream",
          "gal", "bottle", "bag", "container"]
 ADVANCE_PAYMENT = "Advance payment"
 PARTIAL_PAYMENT = "Partial payment"
-PAYMENT_TERMS = ["Cash on delivery", "Cash before delivery", ADVANCE_PAYMENT,
+CASH_BEFORE = "Cash before delivery"
+PAYMENT_TERMS = ["Cash on delivery", CASH_BEFORE, ADVANCE_PAYMENT,
                  PARTIAL_PAYMENT, "7 days", "15 days", "30 days"]
 # Terms that pay part of the PO up front; the PO records how much.
 UPFRONT_TERMS = (ADVANCE_PAYMENT, PARTIAL_PAYMENT)
@@ -112,15 +115,16 @@ def _notify_role(role, message, link):
 
 def item_choices():
     """The item dropdown on the PR and PO: stocked items, grouped as on the
-    month-end reports, each with its unit, last cost and usual supplier."""
+    month-end reports, each with its unit, last price and usual supplier."""
+    history = prices.by_material()
     suppliers = {s["id"]: s.get("name") or "" for s in db.read("suppliers")}
     groups = []
     for key, label in services.MATERIAL_CATEGORIES:
         rows = [{"id": m["id"], "name": m.get("name") or "",
                  "unit": services.purchase_unit(m),
-                 # The last cost is per stock unit — not shown for an item
-                 # bought in another unit (honey: per kg, bought by container).
-                 "cost": _to_float(m.get("unit_cost")) if services.purchase_unit(m) == (m.get("unit") or "pc") else 0,
+                 # For the unit it is bought in (honey: the container); 0
+                 # when it was never bought that way.
+                 "cost": prices.price_in_unit(m, services.purchase_unit(m), history.get(m["id"], [])),
                  "supplier": suppliers.get(m.get("supplier_id"), ""),
                  "supplier_id": m.get("supplier_id")}
                 for m in services.purchasable_materials([key])]
@@ -226,7 +230,11 @@ def _clean_lines(lines):
         if qty <= 0:
             problems.append("Enter a quantity for %s." % desc)
             continue
-        cost = max(0.0, _to_float(raw.get("est_unit_cost")))
+        cost = round(max(0.0, _to_float(raw.get("est_unit_cost"))), 4)
+        problem = services.too_large(qty, cost, qty * cost)
+        if problem:
+            problems.append("%s: %s" % (desc, problem))
+            continue
         material_id = material_id or _match_material(desc)
         supplier_id, supplier_name, problem = _preferred_supplier(
             raw, material_id, by_material)
@@ -239,8 +247,8 @@ def _clean_lines(lines):
             "purpose_use": (raw.get("purpose_use") or "").strip(),
             "unit": (raw.get("unit") or "pc").strip(),
             "requested_qty": qty,
-            "est_unit_cost": round(cost, 2),
-            "est_total": round(cost * qty, 2),
+            "est_unit_cost": cost,
+            "est_total": services.centavos(cost * qty),
             "preferred_supplier": supplier_name,
             "preferred_supplier_id": supplier_id,
             "budget_category": (raw.get("budget_category") or "").strip(),
@@ -259,6 +267,7 @@ def _clean_lines(lines):
     return items, problems
 
 
+@db.atomic
 def create_purchase_request(user, department, purpose, required_date, lines,
                             notes="", urgency="Normal", pr_no="",
                             date_requested="", requested_by_name="", save=True):
@@ -282,14 +291,16 @@ def create_purchase_request(user, department, purpose, required_date, lines,
         return None, problems[0]
     if not items:
         return None, "Add at least one item with a quantity."
-    requested_on = date_requested or today_iso()
-    required_date = (required_date or "").strip()
+    requested_on, problem = services.check_day(date_requested or today_iso(), "the date requested",
+                                               past=True)
+    if problem:
+        return None, problem
+    required_date, problem = services.check_day(required_date, "the expected date")
+    if problem:
+        return None, problem
     if required_date and required_date < requested_on:
         return None, "The expected date can't be before the date requested."
-    try:
-        number = pr_no or next_pr_no(date.fromisoformat(requested_on))
-    except ValueError:
-        number = next_pr_no()
+    number = pr_no or next_pr_no(date.fromisoformat(requested_on))
     req = {
         "type": "general",
         "pr_no": number,
@@ -328,6 +339,25 @@ def create_purchase_request(user, department, purpose, required_date, lines,
     return req, None
 
 
+def _typed_qty_problem(items, decisions):
+    """An error text when a quantity typed by the approver can't be meant.  A
+    blank one keeps the quantity asked for; a line ticked Reject has none."""
+    for it in items:
+        decision = decisions.get(it["item_id"], {})
+        typed = str(decision.get("approved_qty") if decision.get("approved_qty") is not None else "").strip()
+        if decision.get("reject") or not typed:
+            continue
+        name = it.get("name") or (db.get("raw_materials", it.get("material_id")) or {}).get("name") \
+            or "Item %s" % it["item_id"]
+        qty = _to_float(typed, -1.0)
+        if qty < 0:
+            return "%s: enter the approved quantity as a number, zero or more." % name
+        if services.too_large(qty):
+            return "%s: %s" % (name, services.too_large(qty))
+    return None
+
+
+@db.atomic
 def decide_request(request_id, user, decisions, remarks, action):
     """The Admin's check (initial approval) or the Super Admin's final
     approval of a PR, whichever it is waiting for.  Returns (request, error).
@@ -345,6 +375,10 @@ def decide_request(request_id, user, decisions, remarks, action):
     if not can_approve(user, req):
         return None, ("Request %s is waiting for %s."
                       % (pr_number(req), waiting_on(req)))
+    if action != "reject":
+        problem = _typed_qty_problem(req.get("items") or [], decisions)
+        if problem:
+            return None, problem
     name = user.get("name") or ""
     remarks = (remarks or "").strip()
 
@@ -370,13 +404,17 @@ def decide_request(request_id, user, decisions, remarks, action):
             return req, None
         action = "reject"   # every line was rejected at the check
 
-    services.apply_decision(request_id, decisions, remarks, action,
-                            decider_id=user["id"])
+    # The Admin's reason is kept in check_remarks: ``remarks`` is the Super Admin's.
+    notes = requester_notes(req)
+    services.apply_decision(request_id, decisions, "" if stage == "initial" else remarks,
+                            action, decider_id=user["id"])
     if stage == "initial":
         signoff = {"checked_by_name": name, "checked_at": now_iso(),
                    "check_remarks": remarks}
     else:
         signoff = {"approved_by_name": name}
+    if req.get("notes") is None:        # an older request kept its notes in ``remarks``
+        signoff["notes"] = notes
     return db.update("purchase_requests", request_id, signoff), None
 
 
@@ -404,18 +442,105 @@ def orderable_items(req):
             if it.get("status") == "Ordered" and not it.get("po_id")]
 
 
+def _goods_in(po, line, unit, field="good_qty"):
+    """What the accepted boxes and honey containers of a PO line hold, in
+    ``unit``.  None when that can't be told: the item is counted in something
+    else, or an older record holds the whole order."""
+    boxes = [b for b in db.query("receiving_boxes", po_id=po["id"])
+             if b.get("po_line_no") == line["line_no"]]
+    total = 0.0
+    for box in boxes:
+        if services.box_status(box) != services.BOX_ACCEPTED:
+            continue
+        if _whole_order(box, len(boxes), line) \
+                or services.po_unit_kind(unit, box.get("unit")) not in ("same", "measure"):
+            return None
+        total += services.po_goods_qty(box.get(field), box.get("unit"), unit)
+    for c in db.query("honey_containers", po_id=po["id"]):
+        if c.get("po_line_no") == line["line_no"] and c.get("status") == "Pass":
+            total += services.honey_po_qty(c, unit)
+    return total
+
+
+def _came_in(po, line, it, received, wanted):
+    """``received`` of a PO line, in the unit of its PR line ``it``.
+    ``wanted``: what that line still needed when the PO was made."""
+    unit = it.get("unit") or line.get("unit")
+    kind = services.po_unit_kind(unit, line.get("unit"))
+    if kind == "same":
+        return received
+    if kind == "measure":
+        return services.convert_measure(received, line.get("unit"), unit)
+    goods = _goods_in(po, line, unit)
+    if goods is None and _to_float(line.get("qty")) > 0:
+        # The two can't be compared: the same share of what was wanted.
+        goods = received / _to_float(line["qty"]) * max(0.0, wanted)
+    return goods or 0.0
+
+
+def received_before(req, it):
+    """What earlier purchase orders of a PR line already brought in, in the
+    unit of the request (a PO cancelled after part of it arrived)."""
+    total = 0.0
+    for po in db.query("purchase_orders", purchase_request_id=req["id"]):
+        if po["id"] == it.get("po_id"):
+            continue
+        for line in po.get("items") or []:
+            if line.get("pr_item_id") != it.get("item_id"):
+                continue
+            total += _came_in(po, line, it, po_receipts(po)[line["line_no"]]["received"],
+                              _to_float(it.get("approved_qty")) - total)
+    return round(total, 3)
+
+
+def qty_again(req, it, line):
+    """How much of a cancelled PO's ``line`` to order again, in that line's
+    unit, to bring in what ``it`` (a row of order_lines) still needs.  None
+    when what one box holds isn't known."""
+    if not it["received_before"]:
+        return _to_float(line.get("qty"))
+    unit, kind = line.get("unit"), services.po_unit_kind(line.get("unit"), it["unit"])
+    if kind == "same":
+        return it["order_qty"]
+    if kind == "measure":
+        return round(services.convert_measure(it["order_qty"], it["unit"], unit), 3)
+    goods = counted = 0.0
+    for po in db.query("purchase_orders", purchase_request_id=req["id"]):
+        for other in po.get("items") or []:
+            if other.get("pr_item_id") == it["item_id"] and prices.same_unit(other.get("unit"), unit):
+                goods += _goods_in(po, other, it["unit"], "declared_qty") or 0.0
+                counted += po_receipts(po)[other["line_no"]]["received"]
+    if goods <= 0 or counted <= 0:
+        return None
+    # The amounts are kept to 3 decimals: a hair off a round figure is that figure.
+    again, slack = it["order_qty"] * counted / goods, 0.01 * counted / goods
+    if services._goods_measure(unit):
+        slack = max(slack, 0.0001 * again)
+        return next((round(again, d) for d in (0, 1, 2) if 0 < round(again, d) and abs(round(again, d) - again) <= slack),
+                    round(again, 3))
+    return float(math.ceil(again - min(slack, 0.02)))
+
+
 def order_lines(req):
     """orderable_items with name, unit and cost filled in — lines of older
-    production requests only carry the material id."""
+    production requests only carry the material id.  ``order_qty`` is what is
+    still to be ordered: approved, less what came in on an earlier PO."""
     rows = []
     for it in orderable_items(req):
         m = (db.get("raw_materials", it["material_id"])
              if it.get("material_id") else None) or {}
-        rows.append(dict(it, name=it.get("name") or m.get("name")
-                         or "Item %s" % it.get("item_id"),
-                         unit=it.get("unit") or services.purchase_unit(m),
+        unit = it.get("unit") or services.purchase_unit(m)
+        history = prices.history(m["id"]) if m else []
+        approved = _to_float(it.get("requested_qty") if it.get("approved_qty") in (None, "")
+                             else it.get("approved_qty"))
+        before = received_before(req, dict(it, unit=unit))
+        rows.append(dict(it, received_before=before,
+                         order_qty=round(max(0.0, approved - before), 3) or approved,
+                         name=it.get("name") or m.get("name")
+                         or "Item %s" % it.get("item_id"), unit=unit,
+                         last_paid=prices.last_paid(m["id"], history) if m else None,
                          est_unit_cost=it.get("est_unit_cost")
-                         or _to_float(m.get("unit_cost")) or None))
+                         or prices.price_in_unit(m, unit, history) or None))
     return rows
 
 
@@ -456,7 +581,7 @@ def _totals(items, discount, freight, vat_rate, labor=0, other_fees=0,
         vat_type, rate = NON_VAT, 0.0
     else:
         vat_type = VAT
-    tax = round(max(0.0, subtotal - discount) * rate / 100, 2)
+    tax = services.centavos(max(0.0, subtotal - discount) * rate / 100)
     return {"subtotal": subtotal, "discount": discount, "freight": freight,
             "labor": labor, "other_fees": other, "vat_type": vat_type,
             "vat_rate": rate, "tax": tax,
@@ -470,6 +595,7 @@ LOCKABLE = [("address", "supplier_address"), ("contact", "supplier_contact"),
             ("type", "supplier_type")]
 
 
+@db.atomic
 def create_purchase_order(request_id, user, header, supplier, delivery, lines,
                           totals, signoffs=None, save=True,
                           save_to_directory=False):
@@ -531,11 +657,26 @@ def create_purchase_order(request_id, user, header, supplier, delivery, lines,
         if pr_item_id not in open_items or raw.get("include") == "0":
             continue
         qty = _to_float(raw.get("qty"))
-        price = _to_float(raw.get("unit_price"))
+        # To 4 decimals: 3,000 labels for 1,250.00 are 0.4167 each.
+        price = round(_to_float(raw.get("unit_price")), 4)
         if qty <= 0:
             return None, "Enter a quantity for %s." % open_items[pr_item_id]["name"]
         if price < 0:
             return None, "Unit prices can't be negative."
+        free = raw.get("free") == "1"
+        if not price and not free:
+            return None, ("Enter the unit price of %s, or tick “Free of charge”."
+                          % open_items[pr_item_id]["name"])
+        if price and free:
+            return None, ("%s is marked free of charge but has a price. Clear one of them."
+                          % open_items[pr_item_id]["name"])
+        problem = services.too_large(qty, price, qty * price)
+        if problem:
+            return None, "%s: %s" % (open_items[pr_item_id]["name"], problem)
+        wanted, problem = services.check_day(raw.get("requested_delivery"),
+                                             "the requested delivery date")
+        if problem:
+            return None, problem
         # Ordered exactly as approved on the PR — not editable on the PO.
         description = open_items[pr_item_id]["name"]
         material_id = open_items[pr_item_id].get("material_id")
@@ -547,9 +688,9 @@ def create_purchase_order(request_id, user, header, supplier, delivery, lines,
             "brand_model": (raw.get("brand_model") or "").strip(),
             "qty": qty,
             "unit": (raw.get("unit") or open_items[pr_item_id].get("unit") or "pc").strip(),
-            "unit_price": round(price, 2),
-            "amount": round(qty * price, 2),
-            "requested_delivery": (raw.get("requested_delivery") or "").strip(),
+            "unit_price": price,
+            "amount": services.centavos(qty * price),
+            "requested_delivery": wanted,
             "remarks": (raw.get("remarks") or "").strip(),
         })
     if not items:
@@ -557,8 +698,13 @@ def create_purchase_order(request_id, user, header, supplier, delivery, lines,
     problem = sups.po_supplier_problem(directory, [i["material_id"] for i in items])
     if problem:
         return None, problem
-    po_date = (header.get("po_date") or today_iso()).strip()
-    expected = (header.get("expected_delivery") or "").strip()
+    po_date, problem = services.check_day(header.get("po_date") or today_iso(), "the PO date")
+    if problem:
+        return None, problem
+    expected, problem = services.check_day(header.get("expected_delivery"),
+                                           "the expected delivery date")
+    if problem:
+        return None, problem
     if expected and expected < po_date:
         return None, "The expected delivery date can't be before the PO date."
     vat_type = NON_VAT if (totals.get("vat_type") or "").strip().upper() == NON_VAT else VAT
@@ -567,8 +713,15 @@ def create_purchase_order(request_id, user, header, supplier, delivery, lines,
         return None, "VAT is a percentage between 0 and 100."
     if _to_float(totals.get("other_fees")) < 0:
         return None, "Other / misc. fees can't be negative."
+    problem = services.too_large(*(totals.get(k) for k in ("discount", "freight", "labor",
+                                                           "other_fees")))
+    if problem:
+        return None, problem
     money = _totals(items, totals.get("discount"), totals.get("freight"),
                     rate, totals.get("labor"), totals.get("other_fees"), vat_type)
+    if money["discount"] > money["subtotal"] + 0.005:
+        return None, ("The discount (%s) can't be more than the items (%s)."
+                      % (services.fmt_peso(money["discount"]), services.fmt_peso(money["subtotal"])))
     money["other_fees_note"] = (" ".join((totals.get("other_fees_note") or "").split())[:120]
                                 if money["other_fees"] else "")
     terms = (header.get("payment_terms") or "").strip()
@@ -646,6 +799,7 @@ def create_purchase_order(request_id, user, header, supplier, delivery, lines,
     return po, None
 
 
+@db.atomic
 def approve_purchase_order(po_id, user):
     """The Admin's check (signed Checked by), then the Super Admin's final
     approval (Approved by).  The final approval issues the PO: it can be
@@ -691,6 +845,7 @@ def approve_purchase_order(po_id, user):
     return po, None
 
 
+@db.atomic
 def mark_delivered(po_id, user):
     """Close a PO by hand — e.g. the supplier sent less and nothing more is
     coming.  What was accepted at inspection stays as received."""
@@ -712,58 +867,90 @@ def mark_delivered(po_id, user):
     return po, None
 
 
+@db.atomic
 def cancel_purchase_order(po_id, user):
     """Cancel a PO that has not been delivered; its PR lines can be ordered
-    again on a new PO."""
+    again on a new PO, less what this one already brought in."""
     po = db.get("purchase_orders", po_id)
     if not po:
         return None, "Purchase order not found."
     if po.get("status") in (PO_DELIVERED, PO_CANCELLED):
         return None, "A delivered or cancelled PO can't be cancelled."
+    if any(r["pending"] for r in po_receipts(po).values()):
+        return None, ("Some boxes from this PO are still being inspected — "
+                      "wait for their decision first.")
     req = db.get("purchase_requests", po.get("purchase_request_id"))
     if req:
         for it in req.get("items") or []:
             if it.get("po_id") == po["id"] and it.get("status") != "Received":
                 it["po_id"] = None
                 it["po_no"] = ""
+                got = received_before(req, it)
+                if got and got >= _to_float(it.get("approved_qty")) - 1e-9:
+                    it["status"] = "Received"
         changes = {"items": req["items"]}
         if req.get("status") == "Ordered" and orderable_items(req):
-            changes["status"] = "Approved"
+            # As the approver left it: Revised when a quantity was changed.
+            revised = any(it.get("status") != "Rejected" and it.get("approved_qty") not in (None, "")
+                          and _to_float(it["approved_qty"]) != _to_float(it.get("requested_qty"))
+                          for it in req["items"])
+            changes["status"] = "Revised" if revised else "Approved"
+        elif all(it.get("status") in ("Received", "Rejected") for it in req["items"]):
+            changes["status"] = "Received"
         db.update("purchase_requests", req["id"], changes)
     return db.update("purchase_orders", po_id, {"status": PO_CANCELLED,
                                                 "cancelled_at": today_iso()}), None
 
 
 # --- Receiving against a purchase order ------------------------------------------
-# Units on a PO line are taken to be the stock unit of the item it receives.
+# Boxes are counted in the item's stock unit, a PO line in the unit it was
+# ordered in: services.po_goods_qty turns one into the other.
 _BUDGET_TO_CATEGORY = {"Raw materials": "raw", "Packaging": "packaging",
                        "Office supplies": "office"}
 _WEIGHT_UNITS = {"kg", "g"}
 
 
-def po_receipts(po):
-    """Per PO line: accepted qty, qty still in inspection, boxes delivered."""
-    rows = {it["line_no"]: {"received": 0.0, "pending": 0.0, "rejected": 0.0, "boxes": 0}
-            for it in po.get("items") or []}
-    for box in db.query("receiving_boxes", po_id=po["id"]):
-        row = rows.get(box.get("po_line_no"))
-        if row is None:
-            continue
+def _whole_order(box, boxes, line):
+    """An older delivery may be one record holding the whole order: "2" for
+    the 2 boxes ordered.  Boxes made since then are counted one by one."""
+    return boxes == 1 and not box.get("counted_by_box") \
+        and _to_float(box.get("declared_qty")) == _to_float(line.get("qty"))
+
+
+def po_receipts(po, before=None):
+    """Per PO line: accepted qty, qty still in inspection, boxes delivered.
+    ``before``: only what came with deliveries recorded before that one."""
+    lines = {it["line_no"]: it for it in po.get("items") or []}
+    rows = {no: {"received": 0.0, "pending": 0.0, "rejected": 0.0, "boxes": 0} for no in lines}
+    boxes = [b for b in db.query("receiving_boxes", po_id=po["id"]) if b.get("po_line_no") in rows
+             and (before is None or (b.get("batch_id") or 0) < before)]
+    on_line = {}
+    for box in boxes:
+        on_line[box["po_line_no"]] = on_line.get(box["po_line_no"], 0) + 1
+    for box in boxes:
+        no = box["po_line_no"]
+        row, line = rows[no], lines[no]
         row["boxes"] += 1
+        whole = _whole_order(box, on_line[no], line)
+
+        def counts(field):
+            return _to_float(box.get(field)) if whole else services.po_goods_qty(
+                box.get(field), box.get("unit"), line.get("unit"))
+
         status = services.box_status(box)
         if status == services.BOX_ACCEPTED:
-            row["received"] += _to_float(box.get("good_qty"))
+            row["received"] += counts("good_qty")
         elif status in (services.BOX_AWAITING, services.BOX_HOLD):
-            row["pending"] += _to_float(box.get("declared_qty"))
+            row["pending"] += counts("declared_qty")
         elif status == services.BOX_REJECTED:
-            row["rejected"] += _to_float(box.get("declared_qty"))
+            row["rejected"] += counts("declared_qty")
     # Honey on the PO came in containers: PASSED counts as received, not yet
     # checked as still in inspection, FAILED as rejected — recorded (and
     # reported) but not received, like a rejected box.
     units = {it["line_no"]: it.get("unit") for it in po.get("items") or []}
     for c in db.query("honey_containers", po_id=po["id"]):
         row = rows.get(c.get("po_line_no"))
-        if row is None:
+        if row is None or before is not None and (c.get("receiving_batch_id") or 0) >= before:
             continue
         row["boxes"] += 1
         qty = services.honey_po_qty(c, units.get(c.get("po_line_no")))
@@ -776,16 +963,24 @@ def po_receipts(po):
     return rows
 
 
-def lines_to_receive(po):
+def lines_to_receive(po, before=None):
     """The PO's lines with what is received, in inspection and still to come."""
-    receipts = po_receipts(po)
+    receipts = po_receipts(po, before)
     rows = []
     for it in po.get("items") or []:
         r = receipts[it["line_no"]]
         qty = _to_float(it.get("qty"))
-        rows.append(dict(it, received=r["received"], pending=r["pending"],
-                         rejected=r["rejected"], boxes=r["boxes"],
-                         remaining=max(0.0, round(qty - r["received"] - r["pending"], 3))))
+        remaining = max(0.0, round(qty - r["received"] - r["pending"], 3))
+        # What comes in is counted in the unit the item is stocked in.
+        material = db.get("raw_materials", it["material_id"]) if it.get("material_id") else None
+        stock_unit = (material or {}).get("unit") or it.get("unit") or "pc"
+        kind = services.po_unit_kind(it.get("unit"), stock_unit)
+        rows.append(dict(it, received=round(r["received"], 3), pending=round(r["pending"], 3),
+                         rejected=round(r["rejected"], 3), boxes=r["boxes"],
+                         by_container=services.honey_by_container(it.get("unit")),
+                         remaining=remaining, stock_unit=stock_unit, unit_kind=kind,
+                         remaining_stock=remaining if kind == "same" else services.convert_measure(
+                             remaining, it.get("unit"), stock_unit) if kind == "measure" else None))
     return rows
 
 
@@ -860,7 +1055,10 @@ def _update_request_lines(po, receipts, closing=False):
         if it.get("po_id") != po["id"] or not line:
             continue
         r = receipts[line["line_no"]]
-        it["received_qty"] = round(r["received"], 3)
+        # (With what an earlier, cancelled PO of the same line brought in.)
+        before = received_before(req, it)
+        it["received_qty"] = round(before + _came_in(
+            po, line, it, r["received"], _to_float(it.get("approved_qty")) - before), 3)
         full = r["received"] >= _to_float(line.get("qty")) - 1e-9
         if (full or closing) and not r["pending"]:
             it["status"] = "Received"
@@ -870,13 +1068,18 @@ def _update_request_lines(po, receipts, closing=False):
     db.update("purchase_requests", req["id"], changes)
 
 
+@db.atomic
 def sync_po_receipts(po_id):
     """After a box from this PO is decided: update the PR lines, and mark
     the PO delivered once every line has been accepted in full."""
     po = db.get("purchase_orders", po_id)
-    if not po or po.get("status") != PO_APPROVED:
+    if not po:
         return po
     receipts = po_receipts(po)
+    if po.get("approved_at"):
+        prices.record_po(po, receipts)
+    if po.get("status") != PO_APPROVED:
+        return po
     _update_request_lines(po, receipts)
     complete = all(not receipts[it["line_no"]]["pending"]
                    and receipts[it["line_no"]]["received"]
@@ -961,6 +1164,40 @@ def total_estimated(req):
     return round(sum(_to_float(i.get("est_total")) for i in req.get("items") or []), 2)
 
 
+def requester_notes(req):
+    """What the requester wrote.  Older production requests kept it in
+    ``remarks``, which the final decision overwrites with the approver's."""
+    if req.get("notes") is not None:
+        return req["notes"]
+    return req.get("remarks") or "" if req.get("type") == "production" and approval_stage(req) else ""
+
+
+def approver_remarks(req):
+    """What the final approver wrote, on any type of request."""
+    if req.get("type") == "production" and approval_stage(req):
+        return ""
+    if req.get("checked_by_name") and not req.get("approved_by_name") \
+            and req.get("remarks") == req.get("check_remarks"):
+        return ""           # rejected at the Admin's check: shown there already
+    return req.get("remarks") or ""
+
+
+def approved_line_total(it):
+    """The estimate of the quantity approved; None while nobody decided."""
+    if it.get("approved_qty") in (None, ""):
+        return None
+    if it.get("est_total") and _to_float(it["approved_qty"]) == _to_float(it.get("requested_qty")):
+        return _to_float(it["est_total"])       # as asked for: the amount already on the form
+    return services.centavos(_to_float(it["approved_qty"]) * _to_float(it.get("est_unit_cost")))
+
+
+def total_approved(req):
+    """The estimate of what the approvers allowed (a rejected line counts for
+    nothing); None while the request still waits for its first check."""
+    rows = [approved_line_total(i) for i in req.get("items") or []]
+    return None if not rows or None in rows else round(sum(rows), 2)
+
+
 # --- Supplier ledger ---------------------------------------------------------------
 # One ledger per supplier in the directory.  An issued PO (approved by the
 # Super Admin) is a credit — what is owed the supplier; each payment is a
@@ -1025,7 +1262,7 @@ def ledger_entries(supplier_id):
             entries.append({
                 "date": po.get("cancelled_at") or po.get("approved_at"), "order": 2,
                 "ref": po.get("po_no"), "po_id": po["id"],
-                "particulars": "Purchase order cancelled",
+                "particulars": "Purchase order cancelled", "cancelled": True,
                 "debit": _to_float(po.get("grand_total")), "credit": 0.0})
     po_nos = {p["id"]: p.get("po_no") for p in db.read("purchase_orders")}
     for pay in db.query("supplier_payments", supplier_id=supplier_id):
@@ -1052,9 +1289,10 @@ def ledger_entries(supplier_id):
 
 
 def ledger_summary():
-    """Every supplier in the directory with purchases, payments and balance."""
+    """Every supplier in the directory: what was ordered, what of it was
+    cancelled, what was paid, and the balance."""
     suppliers, by_name = _supplier_index()
-    totals = {s["id"]: {"credit": 0.0, "debit": 0.0, "open": 0, "last": ""}
+    totals = {s["id"]: {"credit": 0.0, "paid": 0.0, "cancelled": 0.0, "last": ""}
               for s in suppliers}
     for po in db.read("purchase_orders"):
         if not po.get("approved_at"):
@@ -1064,21 +1302,22 @@ def ledger_summary():
             continue
         row["credit"] += _to_float(po.get("grand_total"))
         if po.get("status") == PO_CANCELLED:
-            row["debit"] += _to_float(po.get("grand_total"))
+            row["cancelled"] += _to_float(po.get("grand_total"))
         row["last"] = max(row["last"], po.get("approved_at") or "")
     for pay in db.read("supplier_payments"):
         row = totals.get(pay.get("supplier_id"))
         if row is None:
             continue
-        row["debit"] += _to_float(pay.get("amount"))
+        row["paid"] += _to_float(pay.get("amount"))
         row["last"] = max(row["last"], pay.get("paid_on") or "")
     rows = []
     for s in suppliers:
         t = totals[s["id"]]
         rows.append({"id": s["id"], "name": s.get("name") or "",
                      "category": s.get("category") or "",
-                     "purchases": round(t["credit"], 2), "payments": round(t["debit"], 2),
-                     "balance": round(t["credit"] - t["debit"], 2),
+                     "purchases": round(t["credit"], 2), "payments": round(t["paid"], 2),
+                     "cancelled": round(t["cancelled"], 2),
+                     "balance": round(t["credit"] - t["cancelled"] - t["paid"], 2),
                      "last": t["last"], "active": bool(t["last"])})
     rows.sort(key=lambda r: (not r["active"], -r["balance"], r["name"].lower()))
     return rows
@@ -1140,6 +1379,7 @@ def add_payment_attachments(payment_id, user, files, label=""):
     return _store_attachments(payment, attachments, user, label), None
 
 
+@db.atomic
 def record_payment(supplier_id, user, form, proof=None, attachments=None):
     """Record a payment to a supplier.  Returns (payment, error).
 
@@ -1155,9 +1395,11 @@ def record_payment(supplier_id, user, form, proof=None, attachments=None):
     amount = round(_to_float(form.get("amount")), 2)
     if amount <= 0:
         return None, "Enter the amount paid."
-    paid_on = (form.get("paid_on") or today_iso()).strip()
-    if paid_on > today_iso():
-        return None, "The payment date can't be in the future."
+    paid_on, problem = services.check_day(form.get("paid_on") or today_iso(), "the payment date",
+                                          past=True)
+    problem = problem or services.too_large(amount)
+    if problem:
+        return None, problem
     kind = form.get("kind") if form.get("kind") in PAYMENT_KINDS else PAYMENT_KINDS[-1]
     method = form.get("method") if form.get("method") in PAYMENT_METHODS else PAYMENT_METHODS[0]
     po_id = None
@@ -1172,6 +1414,9 @@ def record_payment(supplier_id, user, form, proof=None, attachments=None):
         if amount > po["balance"] + 0.005:
             return None, ("PO %s only has %s left to pay."
                           % (po["po_no"], services.fmt_peso(po["balance"])))
+        # Whether it pays the PO in full is a matter of the amount.
+        if kind == "Full payment" and amount < po["balance"] - 0.005:
+            kind = PARTIAL_PAYMENT
     account = None
     if form.get("account_id"):
         try:
@@ -1182,6 +1427,9 @@ def record_payment(supplier_id, user, form, proof=None, attachments=None):
             return None, "Choose the account it was paid from."
     elif any(a.get("active", True) for a in db.read("money_accounts")):
         return None, "Choose the account it was paid from."
+    if account and paid_on < (account.get("opening_date") or ""):
+        return None, ("%s was opened here on %s: a payment from it can't be dated before that."
+                      % (account.get("name"), services.fmt_date(account["opening_date"])))
     picture, err = uploads.read_picture(proof)
     if err:
         return None, "Proof of payment: " + err

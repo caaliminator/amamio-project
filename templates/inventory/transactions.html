@@ -6,7 +6,9 @@
   'produced': 'badge-ok',
   'consumed': 'badge-danger',
   'sold': 'badge-warn',
-  'adjusted': 'badge-muted'
+  'adjusted': 'badge-muted',
+  'to_packing': 'badge-warn',
+  'packing_return': 'badge-ok'
 } %}
 <div class="flex gap mb" style="justify-content: space-between; flex-wrap: wrap;">
   <div>
@@ -41,7 +43,7 @@
             <span class="cell-sub">{{ r.item_type }}</span>
           </td>
           <td>
-            <span class="badge {{ txn_badge.get(r.txn_type, 'badge-muted') }}">{{ r.txn_type }}</span>
+            <span class="badge {{ txn_badge.get(r.txn_type, 'badge-muted') }}">{{ r.txn_type|replace('_', ' ') }}</span>
           </td>
           <td class="{{ 'txn-in' if r.change_positive else 'txn-out' }}">
             {{ '▲ in' if r.change_positive else '▼ out' }}

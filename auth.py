@@ -1,4 +1,6 @@
 """Authentication, dashboard and user-management blueprint (auth_bp)."""
+import functools
+
 from flask import (Blueprint, abort, flash, g, jsonify, redirect,
                    render_template, request, send_file, session, url_for)
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -19,6 +21,49 @@ def root():
     return redirect(url_for("auth.dashboard"))
 
 
+# The accounts a new install starts with (seed.py), as the manual lists them.
+DEMO_ACCOUNTS = [
+    ("Super Admin", "superadmin", "super123"), ("Admin", "admin", "admin123"),
+    ("Receiving Team Head", "receiving", "recv123"), ("Production Team Head", "production", "prod123"),
+    ("Packing Team Head", "packing", "pack123"), ("Packing Team Member", "packer1", "member123"),
+    ("Packing Team Member", "packer2", "member123"),
+    ("Assets Maintenance Head", "assets", "assets123"), ("Finance Admin", "finance", "finance123"),
+    ("Customer Service Admin", "service", "service123"), ("Sales Marketing Admin", "marketing", "market123"),
+]
+
+
+@functools.lru_cache(maxsize=64)
+def _still(password_hash, password):
+    return check_password_hash(password_hash, password)
+
+
+def demo_accounts():
+    """The demo accounts that still have their first password."""
+    users = {u.get("username"): u for u in db.read("users") if u.get("active", True)}
+    return [row for row in DEMO_ACCOUNTS
+            if row[1] in users and _still(users[row[1]].get("password_hash") or "", row[2])]
+
+
+def _shown_demo_accounts():
+    """On this computer only: over the network they would be an open door."""
+    local = request.remote_addr in ("127.0.0.1", "::1") and \
+        request.host.rsplit(":", 1)[0] in ("localhost", "127.0.0.1", "[::1]")
+    return demo_accounts() if local else []
+
+
+def _login_page():
+    return render_template("login.html", demo=_shown_demo_accounts())
+
+
+def _by_username(username):
+    """An account by its user name, however it is capitalised.  (An older
+    install may have two that differ only in that: then exactly as written.)"""
+    users = db.read("users")
+    exact = [u for u in users if u.get("username") == username]
+    alike = [u for u in users if (u.get("username") or "").lower() == username.lower()]
+    return exact[0] if exact else alike[0] if len(alike) == 1 else None
+
+
 @auth_bp.route("/login", methods=["GET", "POST"])
 def login():
     if current_user() is not None:
@@ -26,20 +71,20 @@ def login():
     if request.method == "POST":
         username = (request.form.get("username") or "").strip()
         password = request.form.get("password") or ""
-        users = db.query("users", username=username)
-        user = users[0] if users else None
+        user = _by_username(username)
         if user and check_password_hash(user.get("password_hash", ""), password):
             if not user.get("active", True):
                 flash("This account is disabled. Contact an administrator.",
                       "error")
-                return render_template("login.html")
+                return _login_page()
             session["user_id"] = user["id"]
+            session["session_no"] = user.get("session_no") or 0
             session.permanent = request.form.get("remember") == "1"
             db.update("users", user["id"], {"last_login": services.now_iso()})
             flash("Welcome back, %s." % user.get("name", username), "success")
             return redirect(url_for("auth.dashboard"))
         flash("Invalid username or password.", "error")
-    return render_template("login.html")
+    return _login_page()
 
 
 THEMES = ("light", "dark", "system")
@@ -57,8 +102,9 @@ def theme_of(user):
 @login_required
 def set_theme():
     """Save the user's colour theme (the topbar sun / moon menu)."""
-    theme = request.form.get("theme") or (request.get_json(silent=True) or {}).get("theme")
-    if theme not in THEMES:
+    sent = request.get_json(silent=True)
+    theme = request.form.get("theme") or (sent.get("theme") if isinstance(sent, dict) else None)
+    if not isinstance(theme, str) or theme not in THEMES:
         return jsonify({"message": "Choose light, dark or system."}), 400
     db.update("users", current_user()["id"], {"theme": theme})
     if request.is_json or request.headers.get("X-Requested-With") == "fetch":
@@ -84,6 +130,7 @@ def set_notes():
 @auth_bp.route("/logout")
 def logout():
     session.pop("user_id", None)
+    session.pop("session_no", None)
     flash("You have been logged out.", "success")
     return redirect(url_for("auth.login"))
 
@@ -98,6 +145,7 @@ def dashboard():
 @auth_bp.route("/users", methods=["GET", "POST"])
 @role_required("admin")
 def users():
+    form = {}
     if request.method == "POST":
         first = (request.form.get("first_name") or "").strip()
         middle = (request.form.get("middle_name") or "").strip()
@@ -115,8 +163,11 @@ def users():
             flash("Invalid role.", "error")
         elif role == "super_admin" and not is_super_admin(current_user()):
             flash("Only a Super Admin can create another Super Admin.", "error")
-        elif db.query("users", username=username):
+        elif any((u.get("username") or "").lower() == username.lower() for u in db.read("users")):
             flash("Username already exists.", "error")
+        elif profiles.find_user(name=name):
+            flash("%s already has an account. Forms are signed by name, so two people can't have the same one: "
+                  "add the middle name." % name, "error")
         elif len(password) < 6:
             flash("Use a password of at least 6 characters.", "error")
         else:
@@ -131,7 +182,8 @@ def users():
             })
             flash("User '%s' created as %s."
                   % (username, ROLE_LABELS.get(role, role)), "success")
-        return redirect(url_for("auth.users"))
+            return redirect(url_for("auth.users"))
+        form = request.form     # refused: what was typed stays (not the password)
 
     rows = []
     for u in db.read("users"):
@@ -151,7 +203,7 @@ def users():
                              if r["role"] in ROLE_KEYS else 99, r["name"] or ""))
     return render_template("users.html", users=rows, roles=ROLE_KEYS,
                            role_labels=ROLE_LABELS,
-                           role_descriptions=ROLE_DESCRIPTIONS,
+                           role_descriptions=ROLE_DESCRIPTIONS, form=form,
                            can_manage_super=is_super_admin(current_user()))
 
 
@@ -187,7 +239,10 @@ def toggle_user(id):
             flash("Cannot deactivate the last account with admin access.",
                   "error")
         else:
-            db.update("users", id, {"active": new_active})
+            changes = {"active": new_active}
+            if not new_active:
+                changes["session_no"] = (target.get("session_no") or 0) + 1
+            db.update("users", id, changes)
             flash("User '%s' %s." % (target.get("username"),
                                      "activated" if new_active
                                      else "deactivated"), "success")
@@ -215,8 +270,13 @@ def change_role(id):
             and not _other_active_admins(id):
         flash("Cannot remove admin access from the last admin account.", "error")
     else:
-        db.update("users", id, {"role": role,
-                                "team": ROLE_LABELS.get(role, role)})
+        changes = {"role": role, "team": ROLE_LABELS.get(role, role)}
+        # The position prints on the forms: the old role's name goes with the
+        # role, a title somebody typed stays.
+        if (target.get("position") or "") in ("", target.get("role"), target.get("team"),
+                                              ROLE_LABELS.get(normalize_role(target.get("role")))):
+            changes["position"] = ROLE_LABELS.get(role, role)
+        db.update("users", id, changes)
         flash("Role for '%s' set to %s."
               % (target.get("username"), ROLE_LABELS.get(role, role)), "success")
     return redirect(url_for("auth.users"))
@@ -236,8 +296,10 @@ def reset_password(id):
     elif len(password) < 6:
         flash("Use a password of at least 6 characters.", "error")
     else:
-        db.update("users", id,
-                  {"password_hash": generate_password_hash(password)})
+        number = (target.get("session_no") or 0) + 1
+        db.update("users", id, {"password_hash": generate_password_hash(password), "session_no": number})
+        if target["id"] == me["id"]:
+            session["session_no"] = number      # stay signed in here
         flash("Password reset for '%s'." % target.get("username"), "success")
     return redirect(url_for("auth.users"))
 
@@ -273,7 +335,7 @@ def user_profile(id):
             return redirect(url_for("auth.user_profile", id=id))
         # Fields are checked first and stored last, so a rejected picture
         # leaves the profile as it was.
-        changes, err = profiles.clean_profile(form)
+        changes, err = profiles.clean_profile(form, target)
         if not err:
             for kind in profiles.KINDS:
                 upload = request.files.get(kind)

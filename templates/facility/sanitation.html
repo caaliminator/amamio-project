@@ -21,10 +21,10 @@
 </div>
 
 {% if stats.open_actions and show != 'action' %}
-<div class="next-action">
+<div class="next-action" data-whats-next>
   <div class="next-action-text">
     <b>{{ stats.open_actions }} area{{ 's' if stats.open_actions != 1 }} still need{{ 's' if stats.open_actions == 1 }} action</b>
-    <span>Mark each one done once the cleaning or repair has been undertaken.</span>
+    <span>The Assets Maintenance Head or the Production Team Head marks each one done after the cleaning or repair.</span>
   </div>
   <a class="btn btn-primary btn-sm" href="{{ url_for('facility.sanitation', show='action') }}">See what's open</a>
 </div>

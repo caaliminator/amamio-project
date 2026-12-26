@@ -108,6 +108,13 @@ PERMISSIONS = {
     "accounts_transact": {"super_admin"},
     "po_view":       ADMIN_ROLES | {"finance_admin"},   # read-only POs
     "reports":       ADMIN_ROLES,
+    # What each batch cost and could earn; the figures behind it (labor rate,
+    # marketplace fees) are set by the admins only.
+    "costing":          ADMIN_ROLES | {"finance_admin"},
+    "costing_settings": ADMIN_ROLES,
+    # What each material has cost over time; money spent, week by week.
+    "material_prices":  ADMIN_ROLES | {"finance_admin"},
+    "expenses":         ADMIN_ROLES | {"finance_admin"},
     "users":         ADMIN_ROLES,
     "migration":     {"super_admin"},
     "profiles":      {"super_admin"},                # staff profiles & e-signatures
@@ -132,6 +139,12 @@ PERMISSIONS = {
     # Module 4 — packing, disbursement and courier hand-over.
     # Packing is done only by the packers themselves (see EXACT_ROLES).
     "packing":       {"super_admin", "packing_head", "packing_member"},
+    # Packing asks for stock, Production releases it: open to both sides.
+    # Who may do which is in packing_service (can_raise, can_release).
+    "packing_requests": ADMIN_ROLES | {"production_head", "packing_head",
+                                       "packing_member"},
+    "packing_teams":    ADMIN_ROLES | {"packing_head"},
+    "packing_monitor":  ADMIN_ROLES | {"packing_head"},
     # Module 5 — marketplace uploads and sales reports (Sales Marketing).
     "platforms":     ADMIN_ROLES | {"sales_marketing_admin"},
     # Stock release: Sales Marketing requests it, the Admin approves,
@@ -157,9 +170,10 @@ PACKER_ROLES = ("packing_head", "packing_member")
 # Icon names refer to icons.ICONS (monochrome line icons).  Each role only sees
 # the entries it may open, so a floor role gets a short, focused menu.
 #
-# For now the sidebar shows only the purchasing flow, in the order the work
+# For now the sidebar shows the purchasing flow, in the order the work
 # happens: Purchase Request → Admin check → Super Admin approval → Purchase
-# Order, then Finance (supplier ledger, payments due, cash & bank accounts).
+# Order, then Finance (supplier ledger, payments due, cash & bank accounts),
+# Production & Packing (honey, batches, recipes, packing stock), and Costing.
 # The other menus are parked in NAV_HIDDEN while the flow is reworked; their
 # pages still open by URL.  Move a group back into NAV to show it again.
 NAV = [
@@ -175,6 +189,21 @@ NAV = [
         ("ledger",   "Supplier Ledger",       "ledger", "ledger.index"),
         ("ledger",   "Payments Due",          "calendar", "finance.due"),
         ("accounts", "Cash & Bank Accounts",  "wallet", "finance.accounts"),
+    ]),
+    ("Production & Packing", [
+        ("honey",            "Honey Inspection",   "honey", "honey.index"),
+        ("production",       "Batch Records",      "production", "production.index"),
+        ("catalog",          "Products & Recipes", "recipes", "catalog.index"),
+        ("catalog",          "Materials",          "box", "catalog.materials"),
+        ("packing_requests", "Packing Requests", "release", "packing_requests.index"),
+        ("packing_monitor",  "Packing Monitor",  "chart", "packing_monitor.index"),
+        ("packing_teams",    "Packing Teams",    "users", "packing_teams.index"),
+    ]),
+    ("Costing", [
+        ("expenses",         "Expenses",            "wallet", "expenses.index"),
+        ("costing",          "Batch Cost & Income", "reports", "costing.index"),
+        ("material_prices",  "Material Prices",     "chart", "material_prices.index"),
+        ("costing_settings", "Costing Settings",    "scale", "costing.settings"),
     ]),
     ("Stock", [
         ("product_moves", "Products In / Out", "swap", "product_moves.index"),
@@ -195,14 +224,11 @@ NAV_HIDDEN = [
         ("receiving",  "Receiving Area",        "receiving", "receiving.index"),
         ("inspection", "Raw Material Inspection",    "inspect", "receiving.inspection"),
         ("inspection", "Packaging & Supplies Check", "clipboard", "receiving.inspection_supplies"),
-        ("honey",      "Honey Inspection",           "honey", "honey.index"),
         ("inspection", "Hold & Rejection Reports",   "shield", "receiving.ncr_list"),
     ]),
     ("Production", [
-        ("production", "Batch Records",           "production", "production.index"),
         ("production", "Daily Production Report", "reports", "production.daily_report"),
         ("production", "Retention Samples",       "retention", "production.retention"),
-        ("catalog",    "Products & Recipes",      "recipes", "catalog.index"),
         ("inventory",  "Stock on Hand",           "inventory", "inventory.index"),
     ]),
     ("Packing & Sales", [
@@ -272,6 +298,11 @@ ROLE_NAV["finance_admin"] = [
         ("ledger",    "Supplier Ledger",      "ledger", "ledger.index"),
         ("accounts",  "Cash & Bank Accounts", "wallet", "finance.accounts"),
     ]),
+    ("Costing", [
+        ("costing",   "Batch Cost & Income",  "reports", "costing.index"),
+        ("expenses",  "Expenses",             "wallet", "expenses.index"),
+        ("material_prices", "Material Prices", "chart", "material_prices.index"),
+    ]),
     ("Purchasing", [
         ("po_view",   "Purchase Orders",      "orders", "purchasing.index"),
     ]),
@@ -315,7 +346,11 @@ ROLE_NAV["packing_head"] = [
         ("dashboard", "Packing Home",        "dashboard", "auth.dashboard"),
         ("packing",   "Record Packing",      "plus", "packing.new"),
         ("packing",   "Packing & Dispatch",  "packing", "packing.index"),
+        ("packing_requests", "Packing Requests", "release", "packing_requests.index"),
+        ("packing_requests", "Packing Stock",    "box", "packing_requests.stock"),
         ("packing",   "Packing History",     "reports", "packing.history"),
+        ("packing_monitor", "Packing Monitor", "chart", "packing_monitor.index"),
+        ("packing_teams",   "Packing Teams",   "users", "packing_teams.index"),
         ("qr",        "Scan a QR Label",     "qr", "qr.scan"),
         ("inventory", "Stock on Hand",       "inventory", "inventory.index"),
     ]),
@@ -331,6 +366,8 @@ ROLE_NAV["packing_member"] = [
         ("dashboard", "Packing Home",        "dashboard", "auth.dashboard"),
         ("packing",   "Record Packing",      "plus", "packing.new"),
         ("packing",   "Packing & Dispatch",  "packing", "packing.index"),
+        ("packing_requests", "Packing Requests", "release", "packing_requests.index"),
+        ("packing_requests", "Packing Stock",    "box", "packing_requests.stock"),
         ("qr",        "Scan a QR Label",     "qr", "qr.scan"),
     ]),
     ("General", [
@@ -395,6 +432,9 @@ def current_user():
     user = db.get("users", uid)
     if user and not user.get("active", True):
         return None
+    # A password reset or a disabled account ends the sessions from before it.
+    if user and (user.get("session_no") or 0) != session.get("session_no", 0):
+        return None
     return user
 
 
@@ -427,6 +467,8 @@ def role_required(*roles):
             if role not in ADMIN_ROLES and role not in roles:
                 abort(403)
             return f(*args, **kwargs)
+        wrapper.roles = (set(roles) if set(roles) == {"super_admin"}
+                         else ADMIN_ROLES | set(roles))     # read by notifications.may_open
         return wrapper
     return decorator
 
@@ -442,5 +484,6 @@ def module_required(module):
             if not can(user, module):
                 abort(403)
             return f(*args, **kwargs)
+        wrapper.module = module             # read by notifications.may_open
         return wrapper
     return decorator

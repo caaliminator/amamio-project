@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_ct.html" import ct_topbar, ct_box, ct_row, ct_lead, ct_nothing with context %}
+{% block title %}Packing Requests{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Packing Requests</h1>
+    <p class="page-sub">The packing team asks for the stock its orders need. Production releases it.</p>
+  </div>
+  <div class="page-head-actions">
+    <a class="btn btn-ghost btn-sm" href="{{ url_for('packing_requests.stock') }}">Packing stock</a>
+    {% if can_raise and not no_team %}<a class="btn btn-primary" href="{{ url_for('packing_requests.new') }}">{{ icon('plus', 16) }} Ask for stock</a>{% endif %}
+  </div>
+</div>
+{% if no_team %}<div class="next-action"><div class="next-action-text"><b>No packing team yet</b><span>{{ no_team }}</span></div></div>{% endif %}
+
+{% set channels = (waiting + done)|map(attribute='channel')|unique|sort %}
+{% set cols = 'minmax(180px, 2fr) minmax(110px, 1fr) minmax(110px, 1.1fr) minmax(125px, 1.1fr) minmax(145px, 1fr) minmax(100px, auto)' %}
+{% macro row(key, r) %}
+  {% set href = url_for('packing_requests.detail', request_id=r.id) %}
+  {% call ct_row(key, href=href, date=r.needed_by, data={'channel': r.channel, 'status': r.status},
+                 search=r.request_no ~ ' ' ~ r.channel ~ ' ' ~ r.team_name ~ ' ' ~ (r.order_refs or '') ~ ' ' ~ (r.requested_by_name or '')) %}
+    {{ ct_lead('release', r.channel ~ ' · ' ~ r.team_name, href, code=r.request_no) }}
+    <div role="cell" class="prt-date" data-label="Needed by">{{ r.needed_by|longdate }}{% if r.status in ('Waiting for release', 'Partly released') and r.needed_by < today %}<div class="prt-small is-late">Overdue</div>{% endif %}</div>
+    <div role="cell" class="prt-date" data-label="Released">{{ r.released|qty }} of {{ r.asked|qty }}<div class="prt-small">product(s){% if r.materials %}, {{ r.materials }} packing material(s){% endif %}</div></div>
+    <div role="cell" class="prt-date" data-label="Orders packed">{% if r.progress.ordered and r.status not in ('Rejected', 'Cancelled') %}<span class="bar-track"><span class="bar-fill" style="width:{{ r.progress.percent }}%"></span></span><div class="prt-small {{ 'is-late' if r.progress.overdue }}">{{ r.progress.packed|qty }} of {{ r.progress.ordered|qty }} packed</div>{% else %}—{% endif %}</div>
+    <div role="cell"><span class="st-chip tone-{{ r.tone }}">{{ r.status }}</span></div>
+    <div role="cell" class="prt-cell-end"><a class="btn {{ 'btn-primary' if can_release and key == 'waiting' else 'btn-ghost' }} btn-sm" href="{{ href }}">{{ 'Release' if can_release and key == 'waiting' else 'Open' }} {{ icon('arrow-right', 14) }}</a></div>
+  {% endcall %}
+{% endmacro %}
+
+<div data-ct="packing-requests">
+{{ ct_topbar(tabs=[{'key': 'waiting', 'label': 'To release', 'icon': 'release', 'tone': 'amber', 'count': waiting|length},
+                   {'key': 'done', 'label': 'Finished', 'icon': 'check', 'tone': 'green', 'count': done|length}],
+             search="Search request no., order, team…", dates=[('data-date', 'Needed by')],
+             filters=[('data-channel', 'Platform', channels)]) }}
+{% call ct_box('waiting', 'To release', 'The soonest needed first.', 'amber', 'release', waiting|length,
+               ['Request', 'Needed by', 'Released', 'Orders packed', 'Status', ''], cols, empty='No request here matches.') %}
+  {% for r in waiting %}{{ row('waiting', r) }}{% else %}
+  <div class="empty" style="padding:24px"><div class="empty-title">Nothing to release</div>
+    <p class="muted">Every packing request has been answered.</p></div>
+  {% endfor %}
+{% endcall %}
+{% call ct_box('done', 'Finished', 'Released, rejected or cancelled, newest first.', 'green', 'check', done|length,
+               ['Request', 'Needed by', 'Released', 'Orders packed', 'Status', ''], cols, empty='No request here matches.') %}
+  {% for r in done %}{{ row('done', r) }}{% else %}
+  <div class="empty" style="padding:24px"><div class="empty-title">None yet</div></div>
+  {% endfor %}
+{% endcall %}
+{{ ct_nothing() }}
+</div>
+{% endblock %}

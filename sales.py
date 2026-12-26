@@ -34,13 +34,13 @@ def index():
         qty = float(r.get("qty") or 0)
         rows.append({
             "id": r["id"], "product_name": r.get("product_name"),
-            "qty": ("%g" % qty), "product_unit": r.get("product_unit"),
+            "qty": ("%.10g" % qty), "product_unit": r.get("product_unit"),
             "requestor_name": r.get("requestor_name"),
             "status": r.get("status"),
             "badge": services.SALES_BADGE.get(r.get("status"), "badge-muted"),
             "remarks": r.get("remarks"),
-            "created_at": (r.get("created_at") or "")[:16].replace("T", " "),
-            "product_stock": ("%g" % stock),
+            "created_at": services.fmt_dt(r.get("created_at")),
+            "product_stock": ("%.10g" % stock),
             "can_fulfil": (role in ("production_head", "super_admin", "admin")
                            and r.get("status") == "Approved"
                            and stock >= qty),
@@ -70,7 +70,7 @@ def new():
         flash("Sales request #%d submitted for approval." % req["id"], "success")
         return redirect(url_for("sales.index"))
 
-    return render_template("sales/new.html", products=db.read("products"))
+    return render_template("sales/new.html", products=services.sellable_products())
 
 
 @sales_bp.route("/<int:id>/decide", methods=["POST"])
@@ -79,12 +79,9 @@ def decide(id):
     req = db.get("sales_requests", id)
     if not req:
         abort(404)
-    decision = request.form.get("decision") or "approve"
-    remarks = request.form.get("remarks") or ""
-    services.decide_sales_request(id, decision, remarks,
-                                  decider_id=current_user()["id"])
-    flash("Sales request #%d %s." % (id, "approved" if decision == "approve"
-                                     else "rejected"), "success")
+    req, err = services.decide_sales_request(id, request.form.get("decision") or "", request.form.get("remarks") or "",
+                                             decider_id=current_user()["id"])
+    flash(err or "Sales request #%d %s." % (id, req["status"].lower()), "error" if err else "success")
     return redirect(url_for("sales.index"))
 
 

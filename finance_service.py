@@ -10,10 +10,11 @@ What is owed per PO lives in purchasing_service.py (po_payment_summary,
 payable_orders); payments_due() lists it across every supplier.
 """
 import secrets
-from datetime import date
+from datetime import date, timedelta
 
 import db
 import purchasing_service as pur
+import services
 from services import _to_float, now_iso, today_iso
 
 ACCOUNT_KINDS = ["Cash on hand", "Bank", "E-wallet"]
@@ -46,7 +47,7 @@ def account_balance(account):
 def account_entries(account):
     """The account's statement, oldest first, with a running balance — the
     opening balance, money in / out and the supplier payments made from it."""
-    rows = [{"date": account.get("opening_date") or (account.get("created_at") or "")[:10],
+    rows = [{"date": account.get("opening_date") or services.local_day(account.get("created_at")),
              "ref": "", "particulars": "Opening balance",
              "money_in": 0.0, "money_out": 0.0, "opening": True}]
     for e in db.query("money_entries", account_id=account["id"]):
@@ -79,6 +80,7 @@ def account_entries(account):
     return rows
 
 
+@db.atomic
 def save_account(form, user, account_id=None):
     """Add an account, or change one.  Returns (account, error)."""
     name = (form.get("name") or "").strip()
@@ -92,9 +94,18 @@ def save_account(form, user, account_id=None):
     opening = round(_to_float(form.get("opening_balance")), 2)
     if opening < 0:
         return None, "The opening balance can't be below zero."
-    opening_date = (form.get("opening_date") or today_iso()).strip()
-    if opening_date > today_iso():
-        return None, "The opening balance date can't be in the future."
+    opening_date, problem = services.check_day(form.get("opening_date") or today_iso(),
+                                               "the opening balance date", past=True)
+    problem = problem or services.too_large(opening)
+    if problem:
+        return None, problem
+    # The opening balance already counts everything before its date.
+    account = db.get("money_accounts", account_id) if account_id else None
+    if account and opening_date > (account.get("opening_date") or ""):
+        days = [r["date"] for r in account_entries(account)[1:] if r["date"]]
+        if days and min(days) < opening_date:
+            return None, ("Money already moved on %s: the opening balance can't be dated after that."
+                          % services.fmt_date(min(days)))
     fields = {"name": name, "kind": kind,
               "bank": (form.get("bank") or "").strip() if kind != "Cash on hand" else "",
               "account_no": (form.get("account_no") or "").strip() if kind != "Cash on hand" else "",
@@ -106,10 +117,20 @@ def save_account(form, user, account_id=None):
                                             created_at=now_iso())), None
 
 
+@db.atomic
 def set_active(account_id, active):
     return db.update("money_accounts", account_id, {"active": bool(active)})
 
 
+def _before_opening(account, day):
+    """The opening balance already counts what happened before its date."""
+    if day < (account.get("opening_date") or ""):
+        return "%s starts on %s with its opening balance: enter a later date." % (
+            account["name"], services.fmt_date(account["opening_date"]))
+    return None
+
+
+@db.atomic
 def record_entry(account, user, form):
     """Money in, money out, or a transfer to another account.
     Returns (entries, error)."""
@@ -119,9 +140,10 @@ def record_entry(account, user, form):
     amount = round(_to_float(form.get("amount")), 2)
     if amount <= 0:
         return None, "Enter the amount."
-    on = (form.get("entry_date") or today_iso()).strip()
-    if on > today_iso():
-        return None, "The date can't be in the future."
+    on, problem = services.check_day(form.get("entry_date") or today_iso(), "the date", past=True)
+    problem = problem or services.too_large(amount) or _before_opening(account, on)
+    if problem:
+        return None, problem
     base = {"entry_date": on, "amount": amount,
             "reference": (form.get("reference") or "").strip(),
             "notes": (form.get("notes") or "").strip(),
@@ -134,6 +156,8 @@ def record_entry(account, user, form):
             other = None
         if not other or other["id"] == account["id"] or not other.get("active", True):
             return None, "Choose the account the money goes to."
+        if _before_opening(other, on):
+            return None, _before_opening(other, on)
         ref = "TR-%s" % secrets.token_hex(3).upper()
         out = db.insert("money_entries", dict(
             base, account_id=account["id"], direction=MONEY_OUT, transfer_ref=ref,
@@ -158,9 +182,38 @@ def _days_since(iso):
         return 0
 
 
+def _credit_days(terms):
+    """30 for "30 days"; None for the other payment terms."""
+    number, _, word = (terms or "").partition(" ")
+    return int(number) if word == "days" and number.isdigit() else None
+
+
+def due_state(po, summary):
+    """(why, due now) for an issued PO with something left to pay: an
+    up-front payment and "Cash before delivery" as soon as it is issued, the
+    rest on delivery, or so many days after it."""
+    terms = po.get("payment_terms") or ""
+    if summary["advance_due"] > 0.005:
+        return "%s due now" % (terms or "Up-front payment"), True
+    if po.get("status") != pur.PO_DELIVERED:
+        if terms == pur.CASH_BEFORE:
+            return "Pay before delivery — due now", True
+        return "Waiting for delivery", False
+    days = _credit_days(terms)
+    try:
+        due = date.fromisoformat((po.get("delivered_at") or "")[:10]) + timedelta(days=days or 0)
+    except ValueError:
+        due = date.today()
+    if days and due > date.today():
+        return "Delivered — due on %s" % services.fmt_date(due.isoformat()), False
+    if days and due < date.today():
+        return "Delivered — was due on %s" % services.fmt_date(due.isoformat()), True
+    return "Delivered — balance due", True
+
+
 def payments_due():
     """Every issued PO with something left to pay, oldest first: how old it
-    is, and whether an up-front payment is due now."""
+    is, why it is owed, and whether it is due now."""
     suppliers, by_name = pur._supplier_index()
     names = {s["id"]: s.get("name") or "" for s in suppliers}
     rows = []
@@ -170,17 +223,10 @@ def payments_due():
             continue
         supplier_id = pur._po_supplier_id(po, by_name)
         age = _days_since(po.get("approved_at"))
-        if summary["advance_due"] > 0.005:
-            why = "%s due now" % (po.get("payment_terms") or "Up-front payment")
-        elif po.get("status") == pur.PO_DELIVERED:
-            why = "Delivered — balance due"
-        else:
-            why = "Waiting for delivery"
+        why, due_now = due_state(po, summary)
         rows.append(dict(po, **summary, supplier_id=supplier_id,
                          supplier=names.get(supplier_id) or po.get("supplier_name") or "",
-                         age=age, why=why,
-                         due_now=summary["advance_due"] > 0.005
-                                 or po.get("status") == pur.PO_DELIVERED))
+                         age=age, why=why, due_now=due_now))
     rows.sort(key=lambda r: (not r["due_now"], -r["age"], r.get("po_no") or ""))
     return rows
 

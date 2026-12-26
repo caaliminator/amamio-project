@@ -80,7 +80,7 @@
 {% if key == 'all' %}
 {% call ct_box('out', 'Out now', 'Borrowed, lent or out for repair — record IN when it comes back.', 'amber', 'out', out_rows|length,
                ['Item', 'Reason', 'Out since', 'Back by', ''],
-               'minmax(240px, 2.2fr) minmax(200px, 1.6fr) minmax(120px, 1fr) minmax(150px, 1.1fr) minmax(110px, auto)',
+               'minmax(225px, 2.2fr) minmax(185px, 1.6fr) minmax(120px, 1fr) minmax(145px, 1.1fr) minmax(110px, auto)',
                empty='Nothing out here matches.') %}
   {% for o in out_rows %}
     {% set href = url_for('assets.move', asset_id=o.asset_id, direction='IN', reason=('Back from repair' if o.reason == 'Sent for repair' else 'Returned'), qty=o.qty|qty, person=o.person) %}

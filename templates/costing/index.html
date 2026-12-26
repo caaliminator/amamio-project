@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% from "_ct.html" import ct_topbar, ct_box, ct_row, ct_lead, ct_nothing with context %}
+{% from "costing/_bits.html" import cost_flags, price_cards with context %}
+{% block title %}Batch Cost &amp; Income{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Batch Cost &amp; Income</h1>
+    <p class="page-sub">What each finished batch cost, and what it could bring in at the selling prices of the day it was finished.</p>
+  </div>
+  {% if can('costing_settings') %}
+  <div class="page-head-actions"><a class="btn btn-ghost btn-sm" href="{{ url_for('costing.settings') }}">{{ icon('scale', 15) }} Costing settings</a></div>
+  {% endif %}
+</div>
+
+{# One row of filters, above everything they affect. #}
+<form method="get" class="toolbar cost-filters">
+  <div class="flex gap-sm wrap">
+    <input type="date" name="from" value="{{ date_from }}" aria-label="Produced from">
+    <input type="date" name="to" value="{{ date_to }}" aria-label="Produced to">
+    <select name="product" aria-label="Product">
+      <option value="">All products</option>
+      {% for f in families %}<option {{ 'selected' if f == family }}>{{ f }}</option>{% endfor %}
+    </select>
+    <button class="btn btn-ghost btn-sm" type="submit">Show</button>
+    {% if date_from or date_to or family %}<a class="btn btn-ghost btn-sm" href="{{ url_for('costing.index') }}">Clear</a>{% endif %}
+  </div>
+  <div class="seg" aria-label="Quick dates">
+    <a href="{{ url_for('costing.index', product=family or none, **{'from': month_start, 'to': today}) }}" class="{{ 'is-active' if date_from == month_start }}">This month</a>
+    <a href="{{ url_for('costing.index', product=family or none, **{'from': quarter_ago, 'to': today}) }}" class="{{ 'is-active' if date_from == quarter_ago }}">Last 90 days</a>
+    <a href="{{ url_for('costing.index', product=family or none) }}" class="{{ 'is-active' if not date_from and not date_to }}">All</a>
+  </div>
+</form>
+
+{% if rows %}
+<div class="figures mb">
+  <div class="figure"><div class="figure-label">Batches finished</div><div class="figure-value">{{ totals.batches }}</div></div>
+  <div class="figure"><div class="figure-label">Total cost</div><div class="figure-value">{{ totals.cost|peso }}</div></div>
+  <div class="figure"><div class="figure-label">Possible income</div><div class="figure-value">{{ totals.income|peso if totals.income is not none else 'No price yet' }}</div></div>
+  <div class="figure {{ '' if totals.profit is none else 'is-good' if totals.profit >= 0 else 'is-bad' }}"><div class="figure-label">Possible profit</div><div class="figure-value">{{ totals.profit|peso if totals.profit is not none else 'No price yet' }}</div></div>
+  <div class="figure"><div class="figure-label">Margin</div><div class="figure-value">{{ totals.margin ~ '%' if totals.margin is not none else '—' }}</div></div>
+</div>
+{% if totals.incomplete or totals.estimated or totals.unpriced %}
+<p class="muted small mb">{% if totals.unpriced %}Batches of a product with no selling price yet: {{ totals.unpriced }}. Their cost is counted, but the profit and margin leave them out until the price is entered. {% endif %}{% if totals.incomplete %}Incomplete batches: {{ totals.incomplete }}. A price or the labor was not entered, so their real cost is higher than shown. {% endif %}{% if totals.estimated %}Estimated at today's prices, because they were finished before costs were kept: {{ totals.estimated }}.{% endif %}</p>
+{% endif %}
+
+{{ price_cards(suggestions) }}
+
+<div class="cost-charts mb">
+  <div class="card">
+    <div class="card-title">Cost and possible income</div>
+    <p class="muted small mb-sm">{{ 'The latest %d batches'|format(shown) if rows|length > shown else 'Each batch' }}, oldest first. The table below has the same numbers.</p>
+    <div class="legend">{% for s in ('Cost', 'Possible income') %}<span><i style="background:{{ colors[s] }}"></i>{{ s }}</span>{% endfor %}</div>
+    <div class="chart">{{ money_chart }}</div>
+  </div>
+  <div class="card">
+    <div class="card-title">Planned and made</div>
+    <p class="muted small mb-sm">Pieces of all sizes together.</p>
+    <div class="legend">{% for s in ('Planned', 'Made') %}<span><i style="background:{{ colors[s] }}"></i>{{ s }}</span>{% endfor %}</div>
+    <div class="chart">{{ output_chart }}</div>
+  </div>
+  <div class="card">
+    <div class="card-title">Where the cost goes</div>
+    {{ parts_chart }}
+    <div class="table-wrap mt"><table class="table" data-no-filter>
+      <thead><tr><th>Cost</th><th class="num">Amount</th><th class="num">Share</th></tr></thead>
+      <tbody>{% for p in parts %}<tr><td>{{ p.label }}</td><td class="num">{{ p.amount|peso }}</td><td class="num">{{ p.pct }}%</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div>
+</div>
+
+<div data-ct="costing">
+{# Dates and product are filtered above, for the figures and charts too. #}
+{{ ct_topbar(search="Search batch no. or product…",
+             filters=[('data-result', 'Decision', rows|map(attribute='disposition')|reject('none')|unique|sort)]) }}
+{% call ct_box('costs', 'Finished batches', 'Newest first.', 'green', 'reports', rows|length,
+               ['Batch', 'Made', 'Cost', 'Possible income', 'Possible profit', ''],
+               'minmax(190px, 2fr) minmax(125px, 1.1fr) minmax(125px, 1fr) minmax(115px, 1fr) minmax(120px, 1fr) minmax(95px, auto)',
+               tabbed=false, empty='No batch here matches.') %}
+  {% for c in rows %}
+    {% set href = url_for('costing.batch', batch_id=c.id) %}
+    {% call ct_row('costs', href=href, search=(c.batch_no or '') ~ ' ' ~ (c.title or ''),
+                   data={'result': c.disposition}) %}
+      {{ ct_lead('production', c.title or '—', href, code=c.batch_no) }}
+      <div role="cell" class="prt-date" data-label="Made">{{ c.made_text }}<div class="prt-small">{{ c.planned|qty }} planned{% if c.yield_pct is not none %} · {{ c.yield_pct }}% of the possible{% endif %}</div></div>
+      <div role="cell" class="prt-num" data-label="Cost">{{ c.total_cost|peso }}<div class="prt-small">{{ cost_flags(c) }}</div></div>
+      <div role="cell" class="prt-num" data-label="Possible income">{{ c.income|peso if c.income is not none else '—' }}{% if not c.approved %}<div class="prt-small">Disapproved</div>{% endif %}</div>
+      <div role="cell" class="prt-num {{ 'is-bad' if c.profit is not none and c.profit < 0 }}" data-label="Possible profit">{% if c.profit is none %}—<div class="prt-small">No selling price yet</div>{% else %}{{ c.profit|peso }}{% endif %}{% if c.margin is not none %}<div class="prt-small">{{ c.margin }}% margin</div>{% endif %}</div>
+      <div role="cell" class="prt-cell-end"><a class="btn btn-ghost btn-sm" href="{{ href }}">Open {{ icon('arrow-right', 14) }}</a></div>
+    {% endcall %}
+  {% endfor %}
+{% endcall %}
+{{ ct_nothing() }}
+</div>
+{% else %}
+<div class="card"><div class="empty">
+  <div class="empty-icon">{{ icon('reports', 30) }}</div>
+  <div class="empty-title">No finished batches{{ ' for these filters' if date_from or date_to or family }}</div>
+  <p class="muted">A batch appears here as soon as Production finishes it.</p>
+</div></div>
+{% endif %}
+{% endblock %}

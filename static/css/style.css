@@ -281,6 +281,8 @@
 }
 
 * { box-sizing: border-box; }
+/* Hidden is hidden, also for things that set their own display. */
+[hidden] { display: none !important; }
 html, body { margin: 0; padding: 0; }
 
 body {
@@ -317,6 +319,7 @@ a:hover { color: var(--gold-bright); text-decoration: underline; }
 .auth-wrap { min-height: 100vh; padding: 16px; display: flex; align-items: center; justify-content: center; }
 
 .grid { display: grid; gap: 16px; }
+.grid > * { min-width: 0; }      /* a wide table scrolls inside its card */
 .grid-2 { grid-template-columns: 1fr; }
 .grid-3 { grid-template-columns: 1fr; }
 @media (min-width: 640px) { .grid-2 { grid-template-columns: repeat(2, 1fr); } }
@@ -678,11 +681,12 @@ a:hover { color: var(--gold-bright); text-decoration: underline; }
 .table th.num, .table th.text-right { padding-right: calc(12px - .01em); }
 .card > .table-wrap > .table th.num:last-child,
 .card > .table-wrap > .table th.text-right:last-child { padding-right: calc(22px - .01em); }
-.table td.num-bad { color: var(--danger); font-weight: 600; }
+.num-bad, .table td.num-bad, .table td .num-bad { color: var(--danger); font-weight: 600; }
 .table td.num-nil { color: var(--muted-2); }
 
 .table td .badge { vertical-align: middle; }
 .table td .cell-sub { display: block; margin-top: 2px; font-size: .75rem; color: var(--muted); }
+.table td .cell-sub.num-bad { color: var(--danger); }
 .table td.actions, .table th.actions { text-align: right; width: 1%; }
 /* A trailing button / form column ("Open", "View", "Undo") hugs the right edge. */
 .table td:last-child:has(> .btn, > form) { text-align: right; width: 1%; }
@@ -775,6 +779,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--g
   animation: imsFadeUp .3s ease both;
 }
 .flash-success { background: rgba(212, 175, 55, .07); color: var(--ok-ink); border-color: rgba(212, 175, 55, .25); border-left-color: var(--gold); }
+.flash-warning { background: rgba(224, 160, 60, .1); color: var(--warn); border-color: rgba(224, 160, 60, .35); border-left-color: var(--warn); }
 .flash-error { background: rgba(236, 125, 108, .08); color: var(--danger-ink); border-color: rgba(236, 125, 108, .3); border-left-color: var(--danger); }
 
 /* ---------- Modal ---------- */
@@ -880,12 +885,16 @@ input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--g
 }
 
 /* A tiny CSS-only bar chart used by the monitoring pages. */
-.bars { display: flex; flex-direction: column; gap: 11px; }
-.bar-row { display: grid; grid-template-columns: 120px 1fr auto; align-items: center; gap: 12px; font-size: .83rem; }
+/* The rows share one set of columns, so every track is the same length and
+   the bars can be compared, however long the value beside them is. */
+.bars { display: grid; grid-template-columns: minmax(0, 120px) minmax(0, 1fr) auto; gap: 11px 12px; }
+.bar-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; font-size: .83rem; }
 .bar-row .bar-label { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Both are <span>s, so they must be blockified for width/height to apply. */
 .bar-track { display: block; height: 8px; border-radius: 999px; background: var(--raise-4); overflow: hidden; }
 .bar-fill { display: block; height: 100%; min-width: 2px; border-radius: 999px; background: var(--grad-gold); background-size: 220% 100%; }
+/* Nothing is not a little. */
+.bar-fill[style^="width:0%"], .bar-fill[style^="width:0.0%"], .bar-fill[style^="width: 0%"] { min-width: 0; }
 .bar-row .bar-value { font-variant-numeric: tabular-nums; color: var(--heading); font-weight: 600; }
 
 /* ---------- Floating AI assistant widget ---------- */
@@ -1138,3 +1147,6 @@ body.no-sidebar .main { padding-top: 0; }   /* no topbar when signed out */
   *, *::after { animation: none !important; }
   .card, .stat-card, .tile, .side-group-body { transition: none !important; }
 }
+
+/* Figures of several units ("12 kg · 120 pc") are text, not one big number. */
+.fig-units { font-size: 1.05rem; line-height: 1.35; overflow-wrap: anywhere; }

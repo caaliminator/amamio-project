@@ -23,6 +23,54 @@
   </div>
 </div>
 
+{% if awaiting %}
+<div class="next-action" data-whats-next>
+  <div class="next-action-text">
+    <b>{{ awaiting|length }} box(es) waiting for inspection &amp; cleaning</b>
+    <span>{{ page_next.text }}</span>
+  </div>
+  <div class="flex gap-sm wrap">
+    <a class="btn btn-ghost" href="{{ url_for('receiving.labels', batch_id=batch.id) }}">{{ icon('printer', 16) }} Print QR labels</a>
+    {% if can('inspection') %}
+    <a class="btn btn-primary" href="{{ url_for('receiving.inspect', box_id=awaiting[0].id, back=batch.id) }}">Inspect first box</a>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+{% set honey_waiting = honey|rejectattr('status', 'in', ['Pass', 'Failed'])|list %}
+{% if honey_waiting %}
+<div class="next-action" data-whats-next>
+  <div class="next-action-text">
+    <b>{{ honey_waiting|length }} honey container(s) waiting for the moisture &amp; appearance check</b>
+    {% if not awaiting %}<span>{{ page_next.text }}</span>{% endif %}
+  </div>
+  <div class="flex gap-sm wrap">
+    <a class="btn btn-ghost" href="{{ url_for('honey.labels', only=honey|map(attribute='id')|join(',')) }}">{{ icon('printer', 16) }} Honey labels</a>
+    {% if can('honey') %}
+    <a class="btn btn-primary" href="{{ url_for('honey.qc', container_id=honey_waiting[0].id) }}">Check first container</a>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+{% if batch.status == 'For Closing' %}
+<div class="next-action" data-whats-next>
+  <div class="next-action-text">
+    <b>Next: {{ 'close the receipt' if has_doc else 'attach a delivery document' }}</b>
+    <span>{{ page_next.text }}</span>
+  </div>
+  <div class="flex gap-sm wrap">
+    <a class="btn btn-ghost" href="{{ url_for('receiving.status_labels', batch_id=batch.id) }}">{{ icon('printer', 16) }} Status labels</a>
+    {% if has_doc %}
+    <a class="btn btn-primary" href="{{ url_for('receiving.close', batch_id=batch.id) }}">Close receipt</a>
+    {% else %}
+    <a class="btn btn-primary" href="#docs">{{ icon('paperclip', 15) }} Attach a document</a>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
 {# The delivery documents (DR, OR, AR): number and picture / PDF of each,
    shown here and added or replaced. #}
 <div class="card mb proof-card{{ ' is-missing-doc' if not has_doc and batch.status != 'Completed' }}" id="docs">
@@ -53,28 +101,6 @@
   </div>
 </div>
 
-{% if batch.status == 'For Closing' %}
-<div class="next-action">
-  <div class="next-action-text">
-    {% if has_doc %}
-    <b>Every box is inspected — close the receipt</b>
-    <span>Print the status labels, store accepted boxes, keep held / rejected ones segregated, then answer the Quick Control Check.</span>
-    {% else %}
-    <b>Every box is inspected — attach a delivery document to close the receipt</b>
-    <span>Add the DR, OR or AR file under Delivery documents above; then the receipt can be closed.</span>
-    {% endif %}
-  </div>
-  <div class="flex gap-sm wrap">
-    <a class="btn btn-ghost" href="{{ url_for('receiving.status_labels', batch_id=batch.id) }}">{{ icon('printer', 16) }} Status labels</a>
-    {% if has_doc %}
-    <a class="btn btn-primary" href="{{ url_for('receiving.close', batch_id=batch.id) }}">Close receipt</a>
-    {% else %}
-    <a class="btn btn-primary" href="#docs">{{ icon('paperclip', 15) }} Attach a document</a>
-    {% endif %}
-  </div>
-</div>
-{% endif %}
-
 {% if open_ncrs %}
 <div data-ct="delivery-ncrs" class="mb">
 {% call ct_box('ncrs', 'Hold / rejection reports still open', 'Boxes put on hold or rejected — open a report to decide what happens to them.', 'red', 'shield', open_ncrs|length,
@@ -95,42 +121,14 @@
 </div>
 {% endif %}
 
-{% if awaiting %}
-<div class="next-action">
-  <div class="next-action-text">
-    <b>{{ awaiting|length }} box(es) waiting for inspection &amp; cleaning</b>
-    <span>Labels printed? The production team has been notified.</span>
-  </div>
-  <div class="flex gap-sm wrap">
-    <a class="btn btn-ghost" href="{{ url_for('receiving.labels', batch_id=batch.id) }}">{{ icon('printer', 16) }} Print QR labels</a>
-    {% if can('inspection') %}
-    <a class="btn btn-primary" href="{{ url_for('receiving.inspect', box_id=awaiting[0].id, back=batch.id) }}">Inspect first box</a>
-    {% endif %}
-  </div>
-</div>
-{% endif %}
-
-{% set honey_waiting = honey|rejectattr('status', 'in', ['Pass', 'Failed'])|list %}
-{% if honey_waiting %}
-<div class="next-action">
-  <div class="next-action-text">
-    <b>{{ honey_waiting|length }} honey container(s) waiting for the moisture &amp; appearance check</b>
-    <span>Checked on Honey Inspection; the receipt closes once every container has its result.</span>
-  </div>
-  <div class="flex gap-sm wrap">
-    <a class="btn btn-ghost" href="{{ url_for('honey.labels', only=honey|map(attribute='id')|join(',')) }}">{{ icon('printer', 16) }} Honey labels</a>
-    {% if can('honey') %}
-    <a class="btn btn-primary" href="{{ url_for('honey.qc', container_id=honey_waiting[0].id) }}">Check first container</a>
-    {% endif %}
-  </div>
-</div>
-{% endif %}
-
 <div class="figures mb">
-  <div class="figure"><div class="figure-label">Boxes</div><div class="figure-value">{{ batch.box_count or 0 }}</div></div>
-  <div class="figure is-good"><div class="figure-label">Usable (accepted)</div><div class="figure-value">{{ batch.total_good|qty }}</div></div>
-  <div class="figure {{ 'is-bad' if batch.total_unusable }}"><div class="figure-label">Can't be used</div><div class="figure-value">{{ batch.total_unusable|qty }}</div></div>
-  <div class="figure {{ 'is-bad' if batch.total_damaged }}"><div class="figure-label">Damaged</div><div class="figure-value">{{ batch.total_damaged|qty }}</div></div>
+  {% if fig.boxes or not fig.containers %}<div class="figure"><div class="figure-label">Boxes</div><div class="figure-value">{{ fig.boxes }}</div></div>{% endif %}
+  {% if fig.containers %}<div class="figure"><div class="figure-label">Honey containers</div><div class="figure-value">{{ fig.containers }}</div></div>{% endif %}
+  <div class="figure is-good"><div class="figure-label">Usable (accepted)</div><div class="figure-value fig-units">{{ fig.good }}</div></div>
+  <div class="figure {{ 'is-bad' if fig.unusable != '0' }}"><div class="figure-label">Can't be used</div><div class="figure-value fig-units">{{ fig.unusable }}</div></div>
+  <div class="figure {{ 'is-bad' if fig.damaged != '0' }}"><div class="figure-label">Damaged</div><div class="figure-value fig-units">{{ fig.damaged }}</div></div>
+  {% if fig.short != '0' %}<div class="figure is-bad"><div class="figure-label">Short</div><div class="figure-value fig-units">{{ fig.short }}</div></div>{% endif %}
+  {% if fig.failed != '0' %}<div class="figure is-bad"><div class="figure-label">Failed honey</div><div class="figure-value fig-units">{{ fig.failed }}</div></div>{% endif %}
 </div>
 
 {% set box_tone = {'Awaiting Inspection': 'amber', 'On Hold': 'amber', 'Accepted': 'green', 'Rejected': 'red'} %}
@@ -165,7 +163,8 @@
       <div role="cell" class="prt-date">
         {% if box.unusable_qty %}{{ box.unusable_qty|qty(box.unit) }} can't be used{% endif %}
         {% if box.damaged_qty %}<div class="prt-small">{{ box.damaged_qty|qty(box.unit) }} damaged</div>{% endif %}
-        {% if not box.unusable_qty and not box.damaged_qty %}—{% endif %}</div>
+        {% if box.short_qty %}<div class="prt-small">{{ box.short_qty|qty(box.unit) }} short</div>{% endif %}
+        {% if not box.unusable_qty and not box.damaged_qty and not box.short_qty %}—{% endif %}</div>
       <div role="cell" class="prt-date">At the {{ box.stage }}</div>
       <div role="cell" class="prt-cell-end"><span class="st-chip tone-{{ box_tone.get(box.status, 'done') }}">{{ box.status }}</span></div>
     {% endcall %}
@@ -216,7 +215,7 @@
 {% if batch.status == 'Completed' and batch.closed_at %}
 <div class="card mt">
   <div class="meta-label muted small">Receipt closed</div>
-  <div class="small">{{ batch.closed_at[:16]|replace('T', ' ') }}{% if batch.checked_by_name %} · verified by {{ batch.checked_by_name }}{% endif %}{% if batch.approved_by_name %} · QA approval {{ batch.approved_by_name }}{% endif %}</div>
+  <div class="small">{{ batch.closed_at|localtime }}{% if batch.checked_by_name %} · verified by {{ batch.checked_by_name }}{% endif %}{% if batch.approved_by_name %} · QA approval {{ batch.approved_by_name }}{% endif %}</div>
 </div>
 {% endif %}
 </div>

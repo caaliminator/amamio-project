@@ -78,13 +78,17 @@
           <label class="choice is-pass"><input type="radio" name="result" value="Pass" required {{ 'checked' if form.result == 'Pass' }}>
             <span class="choice-card"><span class="choice-icon">{{ icon('check', 22) }}</span>
             <span><span class="choice-title">PASS</span>
-            <span class="choice-sub">For selling — goes to {{ pass_products|join(', ') }}</span></span></span></label>
+            <span class="choice-sub">Joins the honey stock {{ goes.Pass }}</span></span></span></label>
           <label class="choice is-fail"><input type="radio" name="result" value="Failed" {{ 'checked' if form.result == 'Failed' }}>
             <span class="choice-card"><span class="choice-icon">{{ icon('x-circle', 22) }}</span>
             <span><span class="choice-title">FAILED</span>
-            <span class="choice-sub">Not discarded — goes to {{ fail_products|join(', ') }}</span></span></span></label>
+            <span class="choice-sub">Not discarded — {{ goes.Failed }}</span></span></span></label>
         </div>
-        <div class="form-row" style="margin:16px 0 0">
+        <div style="margin-top:16px">
+          {% from "honey/_origin.html" import origin_fields %}
+          {{ origin_fields(form if form else c, origins) }}
+        </div>
+        <div class="form-row" style="margin:0">
           <label class="form-label" for="qc_notes">Notes</label>
           <input type="text" id="qc_notes" name="qc_notes" maxlength="200" value="{{ form.qc_notes or '' }}" placeholder="Optional">
         </div>
@@ -162,7 +166,7 @@
   var C = {{ {"code": c.container_code, "weight": c.net_weight_kg|qty('kg'),
               "source": c.supplier_name or c.source, "batch": c.batch_ref or "",
               "received": c.received_date|longdate if c.received_date else ""}|tojson }};
-  var GOES = {{ {"Pass": pass_products|join(', '), "Failed": fail_products|join(', ')}|tojson }};
+  var GOES = {{ goes|tojson }};
   var ICON_OK = {{ icon('check', 26)|string|tojson }}, ICON_NO = {{ icon('x-circle', 26)|string|tojson }},
       ICON_SM = {{ icon('check', 14)|string|tojson }};
   var esc = window.IMS.esc;
@@ -183,7 +187,7 @@
       '<span class="hq-verdict-icon">' + (pass ? ICON_OK : ICON_NO) + "</span>" +
       '<div class="hq-verdict-main"><div class="hq-verdict-label">Result</div>' +
       '<div class="hq-verdict-value">' + (pass ? "PASS" : "FAILED") + "</div>" +
-      '<div class="hq-verdict-sub">' + (pass ? "For selling — joins sellable honey stock: " : "Not discarded — kept as honey for processing: ") +
+      '<div class="hq-verdict-sub">' + (pass ? "Joins the honey stock " : "Not discarded — ") +
       esc(GOES[r] || "") + "</div></div>" + guide +
       '<a href="#" class="review-edit hq-verdict-edit" data-wz-goto="1">Change</a></div>';
     html += '<div class="hq-tiles">' +
@@ -195,6 +199,8 @@
       tile("Appearance", esc(a),
            sign ? '<span class="hq-pill is-bad">Fail sign</span>' : '<span class="hq-pill is-good">No fail sign</span>', 1) +
       "</div>";
+    var from = [document.getElementById("harvest_location").value.trim(), document.getElementById("tree_type").value.trim()].filter(Boolean).join(" · ");
+    if (from) html += '<div class="hq-notes"><span class="hq-tile-label">Origin</span><p>' + esc(from) + "</p></div>";
     var nt = notes.value.trim();
     if (nt) html += '<div class="hq-notes"><span class="hq-tile-label">Notes</span><p>' + esc(nt) + "</p></div>";
     box.innerHTML = html;

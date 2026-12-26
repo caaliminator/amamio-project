@@ -12,6 +12,8 @@ import os
 
 import db
 import finance_service as fin
+import next_step
+import page_notes
 import purchasing_service as pur
 import services
 import uploads
@@ -27,6 +29,7 @@ def index():
     rows = pur.ledger_summary()
     totals = {"purchases": round(sum(r["purchases"] for r in rows), 2),
               "payments": round(sum(r["payments"] for r in rows), 2),
+              "cancelled": round(sum(r["cancelled"] for r in rows), 2),
               "balance": round(sum(r["balance"] for r in rows), 2),
               "owing": sum(1 for r in rows if r["balance"] > 0.005)}
     if show == "active":
@@ -35,16 +38,28 @@ def index():
                            show=show)
 
 
+def _debits(entries):
+    """What was paid, and apart from it the orders cancelled after issue."""
+    return {"payments": round(sum(e["debit"] for e in entries if not e.get("cancelled")), 2),
+            "cancelled": round(sum(e["debit"] for e in entries if e.get("cancelled")), 2)}
+
+
 @ledger_bp.route("/<int:supplier_id>")
 @module_required("ledger")
 def supplier(supplier_id):
+    return _supplier_page(supplier_id, request.args.get("po"))
+
+
+def _supplier_page(supplier_id, po_id, form=None):
+    """The ledger with its payment form; after an error ``form`` is what was
+    typed there."""
     sup = db.get("suppliers", supplier_id)
     if not sup:
         abort(404)
     entries = pur.ledger_entries(supplier_id)
     payable = pur.payable_orders(supplier_id)
     try:
-        picked = int(request.args.get("po") or 0)
+        picked = int(po_id or 0)
     except ValueError:
         picked = 0
     chosen = next((p for p in payable if p["id"] == picked), None)
@@ -55,14 +70,17 @@ def supplier(supplier_id):
                         else "Full payment")
     else:
         default_amount, default_kind = "", "Full payment"
+    g.nav_endpoint = "ledger.index"
     return render_template(
         "ledger/supplier.html", supplier=sup, entries=entries,
         payable=payable, chosen=chosen, default_amount=default_amount,
         default_kind=default_kind,
         purchases=round(sum(e["credit"] for e in entries), 2),
-        payments=round(sum(e["debit"] for e in entries), 2),
+        **_debits(entries),
         balance=entries[-1]["balance"] if entries else 0.0,
-        kinds=pur.PAYMENT_KINDS, methods=pur.PAYMENT_METHODS,
+        kinds=pur.PAYMENT_KINDS, methods=pur.PAYMENT_METHODS, form=form,
+        page_note=page_notes.for_endpoint("ledger.supplier"),
+        page_next=next_step.for_page("ledger.supplier", current_user()),
         accounts=fin.active_accounts(), today=services.today_iso())
 
 
@@ -75,7 +93,7 @@ def print_summary():
     if show == "active":
         rows = [r for r in rows if r["active"]]
     totals = {k: round(sum(r[k] for r in rows), 2)
-              for k in ("purchases", "payments", "balance")}
+              for k in ("purchases", "payments", "cancelled", "balance")}
     return render_template("ledger/print_summary.html", rows=rows,
                            totals=totals, show=show, today=services.today_iso())
 
@@ -98,7 +116,7 @@ def print_statement(supplier_id):
         "ledger/print.html", supplier=sup, entries=shown, opening=opening,
         date_from=date_from, date_to=date_to,
         purchases=round(sum(e["credit"] for e in shown), 2),
-        payments=round(sum(e["debit"] for e in shown), 2),
+        **_debits(shown),
         balance=shown[-1]["balance"] if shown else opening)
 
 
@@ -109,9 +127,10 @@ def pay(supplier_id):
                                       proof=request.files.get("proof"),
                                       attachments=request.files.getlist("attachments"))
     if err:
+        if any(f.filename for _, f in request.files.items(multi=True)):
+            err += " Then choose the photo and files again."
         flash(err, "error")
-        return redirect(url_for("ledger.supplier", supplier_id=supplier_id,
-                                po=request.form.get("po_id") or None) + "#pay")
+        return _supplier_page(supplier_id, request.form.get("po_id"), request.form), 400
     flash("Payment of %s to %s recorded." % (services.fmt_peso(payment["amount"]),
                                             payment["supplier_name"]), "success")
     return redirect(url_for("ledger.supplier", supplier_id=supplier_id))

@@ -7,6 +7,8 @@ from flask import (Blueprint, abort, flash, redirect, render_template,
 
 import db
 import finance_service as fin
+import next_step
+import page_notes
 import services
 from security import can, current_user, module_required
 
@@ -54,6 +56,11 @@ def accounts():
 @finance_bp.route("/accounts/<int:account_id>")
 @module_required("accounts")
 def account(account_id):
+    return _account_page(account_id)
+
+
+def _account_page(account_id, entry_form=None, edit_form=None):
+    """One account; after an error entry_form / edit_form is what was typed."""
     acc = _account_or_404(account_id)
     entries = fin.account_entries(acc)
     return render_template(
@@ -61,6 +68,9 @@ def account(account_id):
         balance=entries[-1]["balance"], kinds=fin.ACCOUNT_KINDS,
         entry_kinds=fin.ENTRY_KINDS, transfer=fin.TRANSFER,
         others=[a for a in fin.active_accounts() if a["id"] != acc["id"]],
+        entry_form=entry_form, edit_form=edit_form,
+        page_note=page_notes.for_endpoint("finance.account"),
+        page_next=next_step.for_page("finance.account", current_user()),
         today=services.today_iso())
 
 
@@ -69,7 +79,10 @@ def account(account_id):
 def edit_account(account_id):
     _account_or_404(account_id)
     account, err = fin.save_account(request.form, current_user(), account_id)
-    flash(err or "Account %s saved." % account["name"], "error" if err else "success")
+    if err:
+        flash(err, "error")
+        return _account_page(account_id, edit_form=request.form), 400
+    flash("Account %s saved." % account["name"], "success")
     return redirect(url_for("finance.account", account_id=account_id))
 
 
@@ -80,10 +93,10 @@ def entry(account_id):
     entries, err = fin.record_entry(acc, current_user(), request.form)
     if err:
         flash(err, "error")
-    else:
-        flash("%s of %s recorded on %s." % (
-            entries[0]["kind"], services.fmt_peso(entries[0]["amount"]), acc["name"]),
-            "success")
+        return _account_page(account_id, entry_form=request.form), 400
+    flash("%s of %s recorded on %s." % (
+        entries[0]["kind"], services.fmt_peso(entries[0]["amount"]), acc["name"]),
+        "success")
     return redirect(url_for("finance.account", account_id=account_id))
 
 

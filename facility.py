@@ -197,7 +197,7 @@ def pest_new():
 
     this_month = services.this_month()
     period = request.args.get("period") or this_month
-    if len(period) != 7 or period > this_month:
+    if not services.valid_day(period + "-01") or period > this_month:
         period = this_month
     existing = fs.pest_record_for(period)
     if existing and request.method == "GET":

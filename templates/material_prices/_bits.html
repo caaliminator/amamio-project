@@ -1,0 +1,24 @@
+{# A change in price, in words as well as a sign.  "up" costs more. #}
+{% macro change(pct) %}
+{%- if pct is none %}<span class="muted">—</span>
+{%- elif pct > 0 %}<span class="chg is-up">{{ icon('arrow-up-right', 13) }} {{ pct }}% more</span>
+{%- elif pct < 0 %}<span class="chg">{{ -pct }}% less</span>
+{%- else %}<span class="muted">No change</span>{% endif -%}
+{% endmacro %}
+
+{# Bought in one unit, counted in another: the price per stock unit has to be
+   typed by a person. #}
+{% macro needed_prices(needed) %}
+{% for n in needed %}
+<form method="post" action="{{ url_for('material_prices.set_needed', row_id=n.id) }}" class="card mb">
+  <input type="hidden" name="unit" value="{{ n.unit }}">
+  <div class="card-title">{{ n.material.name }}: price per {{ n.unit }} needed</div>
+  <p class="muted small">{{ n.reference }}{% if n.supplier_name %} from {{ n.supplier_name }}{% endif %} was for {{ n.po_price|unitprice }} per {{ n.po_unit or 'unit' }}, but the stock is counted by the {{ n.unit }}. The cost stays as it was until you enter this.</p>
+  <div class="cost-price">
+    <label class="form-label" for="need{{ n.id }}">Price per {{ n.unit }} (₱), before freight and fees</label>
+    <input type="number" id="need{{ n.id }}" name="price" min="0.0001" step="0.0001" inputmode="decimal" required>
+    <button class="btn btn-primary btn-sm" type="submit">Save price</button>
+  </div>
+</form>
+{% endfor %}
+{% endmacro %}

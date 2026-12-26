@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "receiving/_item_fields.html" import item_fields, item_script %}
+{% from "honey/_origin.html" import origin_lists %}
 {% block title %}Receive a delivery{% endblock %}
 {% block content %}
 <a class="back-link" href="{{ url_for('receiving.new') if po else url_for('receiving.index') }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> {{ 'Choose another purchase order' if po else 'Receiving Area' }}</span></a>
@@ -206,15 +207,19 @@
   });
   // A PO line that didn't come: its fields are switched off, so nothing
   // from that card is sent or checked.
-  cards.addEventListener("change", function (e) {
-    if (!e.target.matches(".js-skip")) return;
-    var card = e.target.closest("[data-item]");
-    card.classList.toggle("is-skipped", e.target.checked);
-    card.style.opacity = e.target.checked ? ".5" : "";
+  function skip(tick) {
+    var card = tick.closest("[data-item]");
+    card.classList.toggle("is-skipped", tick.checked);
+    card.style.opacity = tick.checked ? ".5" : "";
     card.querySelectorAll("input, select, textarea").forEach(function (el) {
-      if (el !== e.target) el.disabled = e.target.checked;
+      if (el !== tick) el.disabled = tick.checked;
     });
+  }
+  cards.addEventListener("change", function (e) {
+    if (e.target.matches(".js-skip")) skip(e.target);
   });
+  // Shown again after an error: the lines that didn't come are still ticked.
+  cards.querySelectorAll(".js-skip:checked").forEach(skip);
   renumber();
 
   // Delivered by: the supplier's name, kept in step with the supplier picked
@@ -271,7 +276,9 @@
   var addLine = document.getElementById("addLine");
   var box = document.getElementById("poLoaded");
   var urlFor = {{ url_for('receiving.new_po_lines', po_id=0)|tojson }}.replace(/0$/, "");
-  var loaded = null;
+  var loaded = null, failed = false;
+  // A number that came back after an error is not loaded yet.
+  combo.__picked = null;
   function supplier() { return document.querySelector("select#supplier_id"); }
   function setSupplier(id, lock) {
     var sel = supplier();
@@ -305,11 +312,12 @@
         var tick = form.querySelector('[name="docs_checked"][value="Approved PO"]');
         if (tick) tick.checked = true;
       })
-      .catch(function () { alert("Couldn't load that purchase order — check the connection and try again."); });
+      .catch(function () { failed = true; alert("Couldn't load that purchase order — check the connection and try again."); });
   }
   function unload() {
     if (!loaded) return;
     loaded = null;
+    combo.__picked = null;    // the same PO can be picked again
     poId.value = "";
     setSupplier(null, false);
     freshCards(null);
@@ -317,6 +325,8 @@
     if (addLine) addLine.lastChild.textContent = " Add another item";
   }
   combo.addEventListener("combo:pick", function (e) { load(e.detail); });
+  // It couldn't be loaded: picking the same one tries again.
+  combo.addEventListener("mousedown", function () { if (failed) { failed = false; combo.__picked = null; } });
   // A PO number that exists but can't be received: say why.
   var closed = JSON.parse(document.getElementById("poClosed").textContent || "{}");
   var why = document.getElementById("poWhy");
@@ -339,4 +349,5 @@
 })();
 </script>
 {% endif %}
+{{ origin_lists(honey_origins) }}
 {% endblock %}

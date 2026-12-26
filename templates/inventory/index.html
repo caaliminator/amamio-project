@@ -70,7 +70,7 @@
       <tbody>
         {% for p in products %}
         <tr>
-          <td>{{ p.name }}</td>
+          <td>{{ p.label }}</td>
           <td class="muted">{{ p.sku }}</td>
           <td>{{ p.variant }}</td>
           <td>{{ p.unit }}</td>
@@ -80,6 +80,7 @@
             {% else %}
               <span class="badge badge-warn">0</span>
             {% endif %}
+            {% if with_teams[p.id] %}<span class="cell-sub">+ {{ with_teams[p.id]|qty }} with the packing teams</span>{% endif %}
           </td>
         </tr>
         {% endfor %}

@@ -7,7 +7,7 @@
   <button class="btn btn-primary" type="button" onclick="window.print()">{{ icon('printer', 15) }} Print</button>
 </div>
 
-{% call doc('Packing Slip', no=run.run_code, subtitle=run.channel ~ ' channel', qr=url_for('qr.image', token=run.run_code),
+{% call doc('Packing Slip', no=run.run_code, subtitle=run.channel, qr=url_for('qr.image', token=run.run_code),
             meta=[('Pack date', run.pack_date|longdate), ('Order reference', run.order_ref),
                   ('Courier', run.courier), ('Tracking No.', run.tracking_no)],
             note='Scan the QR code to open this packing run') %}
@@ -19,18 +19,22 @@
       <tr>
         <td class="n">{{ loop.index }}</td>
         <td class="doc-item">{{ item.name }}</td>
-        <td class="num">{{ '%g'|format(item.qty|float) }}</td>
+        <td class="num">{{ '%.10g'|format(item.qty|float) }}</td>
         <td>{{ item.unit }}</td>
         <td>{{ item.notes or '' }}</td>
       </tr>
       {% endfor %}
-      <tr class="total"><td></td><td>Total items</td><td class="num">{{ '%g'|format(run.total_qty|float) }}</td><td colspan="2"></td></tr>
+      <tr class="total"><td></td><td>Total items</td><td class="num">{{ '%.10g'|format(run.total_qty|float) }}</td><td colspan="2"></td></tr>
     </tbody>
   </table>
 
   {% if run.remarks %}
   {{ doc_h('Remarks') }}
   {{ doc_lines([run.remarks], min=1) }}
+  {% endif %}
+
+  {% if run.assistants %}
+  <p class="small">Helped by: {{ run.assistants|map(attribute='name')|join(', ') }}</p>
   {% endif %}
 
   {{ doc_signs([('Packed by', run.packer_name, none, run.pack_date),

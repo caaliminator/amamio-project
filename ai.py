@@ -13,9 +13,11 @@ Weekly series use ISO year-week labels ('YYYY-Www') and are gap-filled with 0.
 """
 import re
 import math
-from datetime import date, datetime
+from datetime import date
 
+import charts
 import db
+import services
 
 # --- Palette (Amamio brand: black and white, gold as the accent) ----------
 # Series use gold, white/ink and muted golds only — no other hues — so the
@@ -83,16 +85,12 @@ def _fmt(n):
     return ("%g" % r)
 
 
-def _parse_dt(s):
-    if not s:
-        return None
+def _parse_day(s):
+    """The local calendar day of a stored moment, or None."""
     try:
-        return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
-    except ValueError:
-        try:
-            return datetime.fromisoformat(str(s)[:19])
-        except ValueError:
-            return None
+        return date.fromisoformat(services.local_day(s))
+    except (TypeError, ValueError):
+        return None
 
 
 def _week_monday(dt):
@@ -105,18 +103,24 @@ def _week_label(d):
     return "%04d-W%02d" % (y, w)
 
 
-def _weekly_series(records, date_key, value_fn):
-    """Bucket records into gap-filled weekly (label, value) pairs."""
+def _weekly_series(records, date_key, value_fn, full_weeks=False):
+    """Bucket records into gap-filled weekly (label, value) pairs, up to this
+    week: a week without any is a 0, not the end of the series.
+    ``full_weeks``: leave out this week, which isn't over yet."""
+    end = _week_monday(date.today())
+    if full_weeks:
+        end = date.fromordinal(end.toordinal() - 7)
     buckets = {}
     for r in records:
-        dt = _parse_dt(r.get(date_key))
-        if dt is None:
+        day = _parse_day(r.get(date_key))
+        if day is None:
             continue
-        monday = _week_monday(dt)
-        buckets[monday] = buckets.get(monday, 0.0) + _f(value_fn(r))
+        monday = _week_monday(day)
+        if monday <= end:
+            buckets[monday] = buckets.get(monday, 0.0) + _f(value_fn(r))
     if not buckets:
         return []
-    start, end = min(buckets), max(buckets)
+    start = min(buckets)
     series = []
     cur = start
     guard = 0
@@ -143,17 +147,17 @@ def _next_week_labels(last_label, periods):
 # ==========================================================================
 #  Data series
 # ==========================================================================
-def weekly_demand(product_id):
+def weekly_demand(product_id, full_weeks=False):
     """Weekly demand for a product from sales_requests (non-rejected); falls
     back to negated 'sold' inventory transactions if there are no requests."""
     reqs = [r for r in db.read("sales_requests")
             if r.get("product_id") == product_id and r.get("status") != "Rejected"]
     if reqs:
-        return _weekly_series(reqs, "created_at", lambda r: r.get("qty", 0))
+        return _weekly_series(reqs, "created_at", lambda r: r.get("qty", 0), full_weeks)
     sold = [t for t in db.read("inventory_transactions")
             if t.get("item_type") == "product" and t.get("item_id") == product_id
             and t.get("txn_type") == "sold"]
-    return _weekly_series(sold, "timestamp", lambda t: -_f(t.get("change_qty")))
+    return _weekly_series(sold, "timestamp", lambda t: -_f(t.get("change_qty")), full_weeks)
 
 
 def demand_series():
@@ -168,19 +172,24 @@ def production_series():
 
 
 def movement_totals():
-    totals = {"Received": 0.0, "Consumed": 0.0, "Produced": 0.0, "Sold": 0.0}
-    key = {"received": "Received", "consumed": "Consumed",
+    """How many stock movements of each kind there were.  Entries, not
+    quantities: kilos, pieces and liters can't be added up.  Honey comes into
+    stock at its quality check."""
+    totals = {"Received": 0, "Consumed": 0, "Produced": 0, "Sold": 0}
+    key = {"received": "Received", "qc_passed": "Received",
+           "qc_failed": "Received", "consumed": "Consumed",
            "produced": "Produced", "sold": "Sold"}
     for t in db.read("inventory_transactions"):
         label = key.get(t.get("txn_type"))
         if label:
-            totals[label] += abs(_f(t.get("change_qty")))
+            totals[label] += 1
     return totals
 
 
 def top_products_by_demand(n=6):
+    """Products made now: an archived one is nothing to act on."""
     pairs = []
-    for p in db.read("products"):
+    for p in services.active_products():
         total = sum(v for _, v in weekly_demand(p["id"]))
         pairs.append((p.get("name"), round(total, 3)))
     pairs.sort(key=lambda x: x[1], reverse=True)
@@ -196,16 +205,30 @@ def category_breakdown():
     return sorted(counts.items(), key=lambda kv: (order.get(kv[0], 9), kv[0]))
 
 
+def materials_to_watch(n=12):
+    """The materials closest to (or below) their reorder level: all of them
+    at once would be too many bars to read."""
+    rows = [m for m in db.read("raw_materials") if _f(m.get("reorder_level")) > 0]
+    rows.sort(key=lambda m: (_f(m.get("stock_qty")) / _f(m.get("reorder_level")), m.get("name") or ""))
+    return rows[:n]
+
+
 def material_stock_pairs():
-    return [(m.get("name"), round(_f(m.get("stock_qty")), 3))
-            for m in db.read("raw_materials")]
+    """Stock as a % of the reorder level, so kilos and pieces share a scale."""
+    return [(m.get("name"), round(_f(m.get("stock_qty")) / _f(m.get("reorder_level")) * 100))
+            for m in materials_to_watch()]
 
 
 # ==========================================================================
 #  KPIs
 # ==========================================================================
+def production_batches(runs):
+    return len({r.get("batch_no") or "row %s" % r["id"] for r in runs})
+
+
 def kpis():
     products = db.read("products")
+    runs = db.read("production_orders")
     materials = db.read("raw_materials")
     txns = db.read("inventory_transactions")
     sreqs = db.read("sales_requests")
@@ -220,7 +243,7 @@ def kpis():
     produced = [t for t in txns if t.get("item_type") == "product"
                 and t.get("txn_type") == "produced"]
     return {
-        "products": len(products),
+        "products": len(services.active_products()),
         "materials": len(materials),
         "low_stock": sum(1 for m in materials if low(m)),
         "finished_units_in_stock": round(sum(_f(p.get("stock_qty"))
@@ -235,7 +258,8 @@ def kpis():
         "pending_purchase_approvals": sum(1 for r in preqs
                                           if r.get("status") in ("Pending Approval",
                                                                  "For Final Approval")),
-        "production_runs": len(db.read("production_orders")) or len(produced),
+        # A batch of two sizes is one run with two rows.
+        "production_runs": production_batches(runs) or len(produced),
     }
 
 
@@ -288,7 +312,7 @@ def svg_line_chart(series, color=GREEN, label="", height=260):
     pad_l, pad_r, pad_t, pad_b = 44, 16, 16, 30
     x0, y0, x1, y1 = pad_l, pad_t, _W - pad_r, height - pad_b
     vals = [v for _, v in series]
-    vmax = max(vals + [1.0]) * 1.15
+    vmax = charts._nice_max(max(vals + [1.0]))
     n = len(series)
 
     def px(i):
@@ -336,12 +360,16 @@ def svg_bar_chart(pairs, colors=None, height=260, value_suffix=""):
     pad_l, pad_r, pad_t, pad_b = 44, 16, 16, 34
     x0, y0, x1, y1 = pad_l, pad_t, _W - pad_r, height - pad_b
     vals = [v for _, v in pairs]
-    vmax = max(vals + [1.0])
     vmin = min(vals + [0.0])
+    vmax = max(vals + [1.0])
+    if vmin == 0:
+        vmax = charts._nice_max(vmax)
     span = (vmax - vmin) or 1.0
     n = len(pairs)
-    gap = 10
-    bw = (x1 - x0 - gap * (n + 1)) / n
+    # Many bars: narrower gaps first, and never a bar too thin to see.
+    gap = min(10.0, (x1 - x0) / (3.0 * n + 1))
+    bw = max(2.0, (x1 - x0 - gap * (n + 1)) / n)
+    short = max(4, int((bw + gap) / 4.8))           # what fits under a bar
 
     def zero_y():
         return y1 - (y1 - y0) * (0 - vmin) / span
@@ -368,7 +396,8 @@ def svg_bar_chart(pairs, colors=None, height=260, value_suffix=""):
         bars.append(
             '<text x="%.1f" y="%d" text-anchor="middle" fill="%s" font-size="9" '
             'font-family="Montserrat,Century Gothic,Segoe UI,sans-serif">%s</text>'
-            % (bx + bw / 2, height - 12, AXIS, _esc(lbl)))
+            % (bx + bw / 2, height - 12, AXIS,
+               _esc(lbl if len(str(lbl)) <= short else str(lbl)[:short - 1] + "…")))
     baseline = ('<line x1="%d" y1="%.1f" x2="%d" y2="%.1f" stroke="%s"/>'
                 % (x0, zy, x1, zy, AXIS))
     return (
@@ -387,7 +416,7 @@ def svg_forecast_chart(history, future_labels, forecast, lower, upper, height=28
     pad_l, pad_r, pad_t, pad_b = 44, 16, 16, 30
     x0, y0, x1, y1 = pad_l, pad_t, _W - pad_r, height - pad_b
     allvals = [v for _, v in history] + list(forecast) + list(upper)
-    vmax = (max(allvals + [1.0])) * 1.15
+    vmax = charts._nice_max(max(allvals + [1.0]))
     n = len(combined)
 
     def px(i):
@@ -435,16 +464,7 @@ def svg_forecast_chart(history, future_labels, forecast, lower, upper, height=28
 
 
 def stock_status_colors():
-    cols = []
-    for m in db.read("raw_materials"):
-        stock = _f(m.get("stock_qty"))
-        reorder = _f(m.get("reorder_level"))
-        if reorder > 0:
-            cols.append(DANGER if stock <= reorder
-                        else WARN if stock <= reorder * 1.5 else OK)
-        else:
-            cols.append(DANGER if stock <= 0 else OK)
-    return cols
+    return [DANGER if share <= 100 else WARN if share <= 150 else OK for _, share in material_stock_pairs()]
 
 
 def threshold_colors(values, low=0.34, mid=0.67):
@@ -471,7 +491,7 @@ def overview_charts():
                                    colors=[OK, WARN, VIOLET, MAGENTA]),
         "top_products": svg_bar_chart(top,
                                       colors=threshold_colors([v for _, v in top])),
-        "materials": svg_bar_chart(mats, colors=stock_status_colors()),
+        "materials": svg_bar_chart(mats, colors=stock_status_colors(), value_suffix="% of its reorder level"),
         "categories": svg_bar_chart(category_breakdown(), colors=PALETTE),
     }
 
@@ -571,11 +591,12 @@ def _forecast_series(values, periods=PERIODS):
 
 def forecast_demand(product_id, periods=PERIODS):
     product = db.get("products", product_id)
-    history = weekly_demand(product_id)
+    # Full weeks up to last week, so the forecast starts with this week.
+    history = weekly_demand(product_id, full_weeks=True)
     values = [v for _, v in history]
     res = _forecast_series(values, periods)
-    last_label = history[-1][0] if history else _week_label(date.today())
-    future_labels = _next_week_labels(last_label, periods)
+    last_week = date.fromordinal(date.today().toordinal() - 7)
+    future_labels = _next_week_labels(_week_label(last_week), periods)
     res.update({
         "product_id": product_id,
         "product_name": product.get("name") if product else "Product #%s" % product_id,
@@ -583,7 +604,7 @@ def forecast_demand(product_id, periods=PERIODS):
         "future_labels": future_labels,
     })
     if res["n"] == 0:
-        res["note"] = "No sales history yet — forecast is a flat baseline."
+        res["note"] = "No full week of sales yet — there is nothing to forecast from."
     elif res["low_data"]:
         res["note"] = ("Limited history (%d week%s) — treat the forecast as indicative."
                        % (res["n"], "" if res["n"] == 1 else "s"))
@@ -592,8 +613,15 @@ def forecast_demand(product_id, periods=PERIODS):
     return res
 
 
+def next_week(card):
+    """The forecast starts with this week, so next week is its second."""
+    weeks = card["forecast"]
+    return round(weeks[1] if len(weeks) > 1 else weeks[0] if weeks else 0)
+
+
 def forecast_all_products(periods=PERIODS):
-    cards = [forecast_demand(p["id"], periods) for p in db.read("products")]
+    """Products made now: an archived one has no demand to plan for."""
+    cards = [forecast_demand(p["id"], periods) for p in services.active_products()]
     cards.sort(key=lambda c: sum(c["forecast"]), reverse=True)
     return cards
 
@@ -620,18 +648,21 @@ def forecast_cards(periods=PERIODS):
 def material_risk(periods=PERIODS):
     # forecast every product once, keep per-week list
     fc = {c["product_id"]: c["forecast"] for c in forecast_all_products(periods)}
-    boms = db.read("bill_of_materials")
+    facts = services.RecipeFacts()
+    used_by = {}
+    for product_id, weekly in fc.items():
+        for line in facts.lines(product_id):
+            used_by.setdefault(line["material_id"], []).append(
+                (product_id, sum(weekly) / periods, services.line_qty_per_unit(line, facts)[0]))
     rows = []
     for m in db.read("raw_materials"):
-        per_week_total = 0.0
-        for line in boms:
-            if line.get("material_id") != m["id"]:
-                continue
-            weekly = fc.get(line.get("product_id"))
-            if not weekly:
-                continue
-            qpu = _f(line.get("qty_per_unit"))
-            per_week_total += qpu * (sum(weekly) / periods)
+        per_week_total, unknown = 0.0, []
+        for product_id, per_week, qpu in used_by.get(m["id"], []):
+            if qpu is None:         # not known: the figures below are too low
+                if per_week > 0:
+                    unknown.append(facts.products[product_id].get("name"))
+            else:
+                per_week_total += qpu * per_week
         horizon = per_week_total * periods
         stock = _f(m.get("stock_qty"))
         reorder = _f(m.get("reorder_level"))
@@ -650,7 +681,10 @@ def material_risk(periods=PERIODS):
             "per_week_consumption": round(per_week_total, 3),
             "horizon_consumption": round(horizon, 3),
             "weeks_to_stockout": (round(weeks_to, 2) if weeks_to is not None else None),
-            "recommended_reorder": round(recommended, 3), "risk": risk,
+            "recommended_reorder": round(recommended, 3) if services.is_purchasable(m) else 0.0,
+            "risk": risk,
+            # Products whose recipe doesn't say how much of it they take.
+            "amount_needed": unknown,
         })
     order = {"high": 0, "medium": 1, "low": 2}
     rows.sort(key=lambda r: (order[r["risk"]], -r["horizon_consumption"]))
@@ -664,27 +698,34 @@ def reorder_recommendations(periods=PERIODS):
     out = []
     for r in material_risk(periods):
         if r["risk"] in ("high", "medium") and r["recommended_reorder"] > 0:
-            weeks = ("~%g weeks" % r["weeks_to_stockout"]
-                     if r["weeks_to_stockout"] is not None else "soon")
+            when = ("may run low in ~%g weeks" % r["weeks_to_stockout"]
+                    if r["weeks_to_stockout"] is not None
+                    and r["current_stock"] > r["reorder_level"] else
+                    "is at or below its reorder level" if r["reorder_level"] > 0 else "may run low soon")
             out.append({
                 "type": "reorder", "severity": r["risk"], "subject": r["name"],
-                "message": ("%s may run low in %s. Recommended reorder: %g %s."
-                            % (r["name"], weeks, r["recommended_reorder"],
+                "message": ("%s %s. Recommended reorder: %g %s."
+                            % (r["name"], when, r["recommended_reorder"],
                                r["unit"] or "units")),
             })
     return out
 
 
 def production_plan_suggestions(periods=PERIODS):
+    """What to make next week: nothing while the stock covers the forecast,
+    and never more than what is missing."""
     out = []
     for c in forecast_all_products(periods):
-        nxt = c["forecast"][0] if c["forecast"] else 0
+        product = db.get("products", c["product_id"])
+        stock = _f(product.get("stock_qty")) if product else 0.0
+        short = math.ceil(round(sum(c["forecast"]) - stock, 6))
+        nxt = min(next_week(c), short)
         if nxt <= 0:
             continue
         out.append({
             "type": "production", "severity": "info", "subject": c["product_name"],
-            "message": ("Based on recent demand, plan to produce ~%g units of %s next week."
-                        % (round(nxt), c["product_name"])),
+            "message": ("Based on recent demand, plan to produce ~%g units of %s next week (%g in stock)."
+                        % (nxt, c["product_name"], round(stock, 1))),
         })
     return out
 
@@ -714,8 +755,8 @@ def stockout_overstock_predictions(periods=PERIODS):
 
 def sales_trend():
     out = []
-    for p in db.read("products"):
-        hist = weekly_demand(p["id"])
+    for p in services.active_products():
+        hist = weekly_demand(p["id"], full_weeks=True)
         if len(hist) < 4:
             continue
         recent = sum(v for _, v in hist[-2:]) / 2
@@ -743,6 +784,7 @@ def anomaly_detection():
         for a in adjustments:
             if abs(_f(a.get("delta"))) > max(3 * avg, 1) and avg > 0:
                 out.append({
+                    "at": a.get("timestamp") or "",
                     "type": "anomaly", "severity": "high",
                     "subject": item_label(a.get("item_type"), a.get("item_id")),
                     "message": ("Unusual stock adjustment of %g for %s — please verify."
@@ -756,11 +798,14 @@ def anomaly_detection():
     for t in txns:
         if avg_t > 0 and abs(_f(t.get("change_qty"))) > 6 * avg_t:
             out.append({
+                "at": t.get("timestamp") or "",
                 "type": "anomaly", "severity": "medium",
                 "subject": item_label(t.get("item_type"), t.get("item_id")),
                 "message": ("Large %s movement of %g detected — verify the transaction."
                             % (t.get("txn_type"), _f(t.get("change_qty")))),
             })
+    # The newest first; ``at`` was only for sorting.
+    out.sort(key=lambda a: a.pop("at"), reverse=True)
     return out[:8]
 
 
@@ -780,30 +825,105 @@ def all_recommendations(periods=PERIODS):
 # ==========================================================================
 #  Chatbot (keyword routing over live data)
 # ==========================================================================
+def _words(text):
+    """Lower case, without punctuation, sizes written one way:
+    'Pure Honey 1 Liter' -> 'pure honey 1l'."""
+    text = re.sub(r"[^a-z0-9.]+", " ", (text or "").lower())
+    text = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", text)
+    text = re.sub(r"(\d)\s*(?:liters?|litres?|l)\b", r"\1l", text)
+    text = re.sub(r"(\d)\s*(ml|g|kg)\b", r"\1\2", text)
+    return " ".join(text.split())
+
+
+# Words of a question that are not (part of) a name.
+_ASKING = set("""a about all am and any are at available best can current currently did do does down earlier ever
+far find finished for from get give goods got had has have how i in inventory is item items know last left less
+level list many material materials me month months more much my now number of on ones or our out overall
+packed pieces piece please product products qty quantity raw reached reorder right sale sales say
+see sell selling show sold so stock stocks stocked tell than that the their them there this to today total totals
+type types until units unit up us was we week weeks were what whats which will with year yesterday you
+january february march april may june july august september october november december""".split())
+
+
+def _singular(text):
+    return " ".join(w[:-1] if len(w) > 3 and w.endswith("s") else w for w in text.split())
+
+
+def _means(word, name_word):
+    """The same word, also in the plural, or a size without its unit:
+    "powders" for "powder", "125" for "125g"."""
+    return _singular(word) == _singular(name_word) or (
+        word.replace(".", "").isdigit() and name_word in [word + u for u in ("g", "kg", "ml", "l")])
+
+
+def _named(question, items):
+    """The record a question names -> (record, similar records, the words that
+    name nothing known).  The longest name wins, so "Ginger Powder" is not
+    answered with "Ginger"; part of a name does when only one item has it."""
+    asked = " %s " % _singular(_words(question))
+    left = [w for w in _words(question).split() if w not in _ASKING and w != "s"]
+    for it in sorted(items, key=lambda x: (-len(_words(x.get("name"))), not services.is_active(x))):
+        if _words(it.get("name")) and " %s " % _singular(_words(it["name"])) in asked:
+            # Not when the question holds more words of a name: "Honey Lemon
+            # Ginger 300 mL" is not "Ginger".
+            own = set(_words(it["name"]).split()) | {(it.get("unit") or "").lower()}
+            names = [set(_words(x.get("name")).split()) for x in items]
+            known = {w for name in names for w in name}
+            # Loosely only the words of names like it: "ginger powders".
+            near = {w for name in names if set(_words(it["name"]).split()) < name for w in name}
+            if not any((w in known or any(_means(w, n) for n in near))
+                       and not any(_means(w, n) for n in own) for w in left):
+                return it, [], ""
+            break
+    if not left:
+        return None, [], ""
+    like = [it for it in items
+            if all(any(_means(w, n) for n in _words(it.get("name")).split()) for w in left)]
+    if len(like) == 1:
+        return like[0], [], ""
+    return None, like, " ".join(left)
+
+
+def _not_known(similar, words):
+    if similar:
+        return "Which one do you mean: %s%s?" % (
+            ", ".join(s["name"] for s in similar[:6]), " …" if len(similar) > 6 else "")
+    return "I don't know a product or material called \"%s\". Use its name as on the stock list." % words
+
+
+def _example_names():
+    names = [n for n, v in top_products_by_demand(2) if n] or ["Pure Honey 250 mL"]
+    return names[0], names[-1]
+
+
 def chatbot_answer(question):
-    q = (question or "").lower().strip()
+    q = str(question or "").lower().strip()
     if not q:
         return "Ask me about stock, low materials, sales, forecasts or reorders."
 
+    def has(*words):
+        """Whole words: "low" is not in "allow"."""
+        return any(re.search(r"(?<![a-z])%s(?![a-z])" % re.escape(w), q) for w in words)
+
     # low stock / reorder
-    if any(k in q for k in ("low", "reorder", "run out", "restock")):
+    if has("low", "reorder", "reordered", "reordering", "run out", "running out", "restock"):
         lows = [m for m in db.read("raw_materials")
                 if _f(m.get("reorder_level")) > 0
                 and _f(m.get("stock_qty")) <= _f(m.get("reorder_level"))]
-        if not lows:
-            return "Good news — no materials are at or below their reorder level."
-        lines = ["Materials at/below reorder level:"]
+        soon = [r for r in reorder_recommendations()
+                if r["subject"] not in {m.get("name") for m in lows}]
+        lines = ["Materials at/below reorder level:"] if lows else \
+            ["Good news — no materials are at or below their reorder level."]
         for m in lows:
             lines.append("• %s — %g %s (reorder at %g)"
                          % (m.get("name"), _f(m.get("stock_qty")), m.get("unit") or "",
                             _f(m.get("reorder_level"))))
-        recs = reorder_recommendations()
-        for r in recs[:5]:
+        for r in soon[:5]:
             lines.append("↳ %s" % r["message"])
         return "\n".join(lines)
 
     # best-selling / top products
-    if any(k in q for k in ("best", "top", "fast-moving", "fast moving", "popular")):
+    if has("best", "best-selling", "bestselling", "top", "fast-moving", "fast moving", "popular"):
         top = top_products_by_demand()
         if not top or all(v == 0 for _, v in top):
             return "No sales demand recorded yet."
@@ -811,52 +931,55 @@ def chatbot_answer(question):
             "• %s — %g units" % (n, v) for n, v in top if v > 0)
 
     # forecast / demand
-    if any(k in q for k in ("forecast", "demand", "predict", "next week", "next month")):
-        cards = forecast_all_products()
+    if has("forecast", "forecasts", "demand", "predict", "prediction", "next week", "next month"):
+        cards = [c for c in forecast_all_products() if next_week(c) > 0]
         if not cards:
-            return "No products to forecast yet."
-        lines = ["Demand forecast (next %d weeks):" % PERIODS]
+            return "No demand is expected: there were no sales in the last weeks to forecast from."
+        lines = ["Demand forecast (the coming %d weeks):" % PERIODS]
         for c in cards[:6]:
             lines.append("• %s — ~%g units next week (%s model)"
-                         % (c["product_name"], round(c["forecast"][0]), c["model"]))
+                         % (c["product_name"], next_week(c), c["model"]))
         return "\n".join(lines)
 
     # production plan
-    if any(k in q for k in ("produce", "production", "make", "manufacture")):
+    if has("produce", "production", "make", "manufacture"):
         plan = production_plan_suggestions()
         if not plan:
+            if any(sum(c["forecast"]) > 0 for c in forecast_all_products()):
+                return ("Nothing to produce for now: the stock on hand covers the demand "
+                        "expected in the coming %d weeks." % PERIODS)
             return "No production suggestions — not enough demand history yet."
         return "Production suggestions:\n" + "\n".join("• " + p["message"] for p in plan)
 
-    # sold this month/week
-    if "sold" in q or ("how many" in q and "sold" in q) or "sales" in q:
+    # sold
+    if has("sold", "sales", "sell", "selling"):
         txns = [t for t in db.read("inventory_transactions")
                 if t.get("item_type") == "product" and t.get("txn_type") == "sold"]
-        # try to match a product name
-        for p in db.read("products"):
-            if p.get("name", "").lower() in q:
-                units = sum(abs(_f(t.get("change_qty"))) for t in txns
-                            if t.get("item_id") == p["id"])
-                return "%s: %g units sold in total." % (p.get("name"), units)
+        covers = ("\nThat is what left stock through sales orders and stock releases since the start. "
+                  "Uploaded platform sales are on the Sales Reports page.")
+        product, similar, words = _named(q, db.read("products"))
+        if words:
+            return _not_known(similar, words)
+        if product:
+            units = sum(abs(_f(t.get("change_qty"))) for t in txns
+                        if t.get("item_id") == product["id"])
+            return "%s: %g units sold in total.%s" % (product.get("name"), units, covers)
         total = sum(abs(_f(t.get("change_qty"))) for t in txns)
-        return "Total units sold across all products: %g." % total
+        return "Total units sold across all products: %g.%s" % (total, covers)
 
     # stock of a named product/material
-    if "stock" in q or "how many" in q or "available" in q:
-        for coll, kind in (("products", "product"), ("raw_materials", "material")):
-            for it in db.read(coll):
-                if it.get("name", "").lower() in q:
-                    return ("%s: %g %s in stock."
-                            % (it.get("name"), _f(it.get("stock_qty")),
-                               it.get("unit") or ""))
-        # otherwise summarize
-        pcount = len(db.read("products"))
-        mcount = len(db.read("raw_materials"))
-        return ("I track %d products and %d materials. Ask e.g. \"stock of Honey 100 mL\" "
-                "or \"what's low in stock?\"." % (pcount, mcount))
+    if has("stock", "stocks", "how many", "how much", "available"):
+        item, similar, words = _named(q, db.read("products") + db.read("raw_materials"))
+        if item:
+            return "%s: %g %s in stock." % (item.get("name"), _f(item.get("stock_qty")), item.get("unit") or "")
+        if words:
+            return _not_known(similar, words)
+        return ("I track %d products and %d materials. Ask e.g. \"stock of %s\" "
+                "or \"what's low in stock?\"."
+                % (len(services.active_products()), len(db.read("raw_materials")), _example_names()[0]))
 
     # anomalies
-    if any(k in q for k in ("anomaly", "unusual", "suspicious", "wrong")):
+    if has("anomaly", "anomalies", "unusual", "suspicious", "wrong"):
         anoms = anomaly_detection()
         if not anoms:
             return "No unusual inventory or sales activity detected."
@@ -864,7 +987,7 @@ def chatbot_answer(question):
 
     return ("I can answer questions like:\n"
             "• What products are low in stock?\n"
-            "• How many units of Honey 100 mL were sold?\n"
+            "• How many units of %s were sold?\n"
             "• What raw materials need to be reordered?\n"
             "• Show the best-selling products.\n"
-            "• What's the demand forecast?")
+            "• What's the demand forecast?" % _example_names()[1])

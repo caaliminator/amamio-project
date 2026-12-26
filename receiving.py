@@ -28,6 +28,8 @@ from flask import (Blueprint, abort, flash, g, jsonify, redirect, render_templat
                    request, send_file, url_for)
 
 import db
+import next_step
+import page_notes
 import profiles
 import purchasing_service as pur
 import services
@@ -64,7 +66,8 @@ def _batch_rows(batches):
 def _lines_from_form(form):
     """The repeating item cards of the receive wizard -> list of dicts."""
     keys = ("material_id", "qty_per_box", "boxes", "lot_no", "expiry_date",
-            "packaging_condition", "temperature_c", "po_line_no")
+            "packaging_condition", "temperature_c", "po_line_no",
+            "harvest_location", "tree_type")
     columns = {k: form.getlist(k) for k in keys}
     lines = []
     for i in range(len(columns["material_id"])):
@@ -98,6 +101,13 @@ def _ncr_or_404(ncr_id):
 
 
 # --- Part 1: receiving --------------------------------------------------------
+@receiving_bp.before_request
+def _signed_in():
+    """Some views check the person themselves: signed out, that is a 403."""
+    if current_user() is None:
+        return redirect(url_for("auth.login"))
+
+
 @receiving_bp.route("/")
 @module_required("receiving")
 def index():
@@ -291,17 +301,20 @@ def _new_form(form, po):
         category_of=services.material_category,
         track_labels=services.TRACK_MODE_LABELS,
         conditions=services.PACKAGING_CONDITIONS,
-        is_honey=services.is_honey_material,
+        is_honey=services.is_honey_material, honey_origins=services.honey_origins(),
         open_pos=[] if po else pur.open_pos_for_receiving(),
         po_options=[] if po else [
             {"v": o["id"], "l": o["po_no"] or "", "s": "%s · %s" % (o["supplier_name"] or "—", o["summary"])}
             for o in pur.open_pos_for_receiving()],
         po_closed={} if po else _po_not_receivable(),
         docs=services.DOCS_CHECKED,
+        pack_measured=services.pack_measured_materials(),
         now_time=datetime.now().strftime("%H:%M"),
         today=services.today_iso(), form=form, po=po,
         po_lines=[l for l in pur.lines_to_receive(po) if l["remaining"] > 0] if po else [],
         lines=_lines_from_form(form) if request.method == "POST" else [],
+        # After an error, a PO line that wasn't sent is one that didn't come.
+        came_back=request.method == "POST",
         start=1 if request.method == "POST" else 0)
 
 
@@ -323,6 +336,7 @@ def new_po_lines(po_id):
         category_of=services.material_category,
         track_labels=services.TRACK_MODE_LABELS,
         conditions=services.PACKAGING_CONDITIONS,
+        pack_measured=services.pack_measured_materials(),
         is_honey=services.is_honey_material)
     return jsonify({"id": po["id"], "po_no": po.get("po_no"),
                     "supplier_id": po.get("supplier_id"),
@@ -338,10 +352,13 @@ def batch(batch_id):
         abort(404)
     boxes = services.receiving_box_rows(batch_id=batch_id)
     po = db.get("purchase_orders", record.get("po_id")) if record.get("po_id") else None
+    honey = services.delivery_honey(batch_id)
     return render_template(
-        "receiving/batch.html", batch=record, boxes=boxes, po=po,
+        "receiving/batch.html", page_next=next_step.delivery(record, boxes, honey, current_user()),
+        fig=services.delivery_figures(batch_id),
+        batch=record, boxes=boxes, po=po,
         delivery_docs=DELIVERY_DOCS, has_doc=services.has_delivery_document(record),
-        honey=services.delivery_honey(batch_id),
+        honey=honey,
         badge=services.RECEIVING_BADGE.get(record.get("status"), "badge-muted"),
         received_by=services.user_name(record.get("received_by")),
         awaiting=[b for b in boxes if b["status"] == services.BOX_AWAITING],
@@ -412,29 +429,38 @@ def add_boxes(batch_id):
     if not record:
         abort(404)
     if request.method == "POST":
-        boxes, err = services.add_receiving_box(
+        no = request.form.get("po_line_no") or ""
+        boxes, err = services.add_missed_boxes(
             batch_id, request.form.get("material_id"),
             request.form.get("qty_per_box"), current_user()["id"],
             count=request.form.get("boxes") or 1,
             lot_no=request.form.get("lot_no") or "",
             expiry_date=request.form.get("expiry_date") or "",
             packaging_condition=request.form.get("packaging_condition") or "",
-            temperature_c=request.form.get("temperature_c"))
-        if err:
-            flash(err, "error")
-            return redirect(url_for("receiving.add_boxes", batch_id=batch_id))
-        flash("%d box(es) added to %s." % (len(boxes), record.get("ref_no")),
-              "success")
-        return redirect(url_for("receiving.labels", batch_id=batch_id,
-                                only=",".join(str(b["id"]) for b in boxes)))
+            temperature_c=request.form.get("temperature_c"),
+            po_line_no=int(no) if no.isdigit() else None)
+        if not err:
+            flash("%d box(es) added to %s." % (len(boxes), record.get("ref_no")),
+                  "success")
+            return redirect(url_for("receiving.labels", batch_id=batch_id,
+                                    only=",".join(str(b["id"]) for b in boxes)))
+        flash(err, "error")
     return render_template(
-        "receiving/add.html", batch=record,
+        "receiving/add.html", batch=record, po_lines=_po_boxes(record), form=request.form,
         materials=[m for m in services.purchasable_materials()
                    if not services.is_honey_material(m)],
         categories=services.MATERIAL_CATEGORIES,
         category_of=services.material_category,
         track_labels=services.TRACK_MODE_LABELS,
-        conditions=services.PACKAGING_CONDITIONS)
+        conditions=services.PACKAGING_CONDITIONS), 400 if request.method == "POST" else 200
+
+
+def _po_boxes(record):
+    """The lines of the delivery's PO that come in boxes (honey comes in
+    containers, logged on their own)."""
+    po = db.get("purchase_orders", record["po_id"]) if record.get("po_id") else None
+    return [l for l in pur.lines_to_receive(po) if l.get("material_id")
+            and not services.is_honey_material(db.get("raw_materials", l["material_id"]), l)] if po else []
 
 
 @receiving_bp.route("/<int:batch_id>/labels")
@@ -538,7 +564,7 @@ def box(box_id):
              if row["status"] == services.BOX_ACCEPTED
              and row["stage"] == "Storage Area" else None)
     return render_template(
-        "receiving/box.html", box=row, track=services.box_track(record),
+        "receiving/box.html", page_next=next_step.box(row, current_user(), first), box=row, track=services.box_track(record),
         qr_text=services.box_qr_text(record),
         stages=services.BOX_STAGES[1:],
         failed=services.failed_points(record),
@@ -847,18 +873,26 @@ def ncr_list():
 
 @receiving_bp.route("/ncr/<int:ncr_id>")
 def ncr(ncr_id):
+    return _ncr_page(ncr_id)
+
+
+def _ncr_page(ncr_id, form=None):
+    """The report.  ``form``: what was typed in the part that was refused."""
     record = _ncr_or_404(ncr_id)
     g.nav_endpoint = "receiving.ncr_list"
     box = db.get("receiving_boxes", record.get("box_id")) or {}
     me = current_user()
     return render_template(
-        "receiving/ncr.html", ncr=services.ncr_row(record),
+        "receiving/ncr.html", ncr=services.ncr_row(record), form=form or {},
+        ticked=form.getlist("containment") if form else [],
+        page_note=page_notes.for_endpoint("receiving.ncr"),
+        page_next=next_step.hold_report(record, services.box_status(box), me),
         box_status=services.box_status(box) if box else "",
         good_qty=box.get("good_qty"),
         containment=services.NC_CONTAINMENT,
         dispositions=services.NC_DISPOSITIONS,
         needs_justification=services.NC_NEEDS_JUSTIFICATION,
-        can_decide=can(me, "inspection"), me_name=me.get("name") or "")
+        can_decide=can(me, "inspection"), me_name=me.get("name") or ""), 400 if form else 200
 
 
 @receiving_bp.route("/ncr/<int:ncr_id>/contain", methods=["POST"])
@@ -872,8 +906,8 @@ def ncr_contain(ncr_id):
         tag_no=form.get("tag_no") or "")
     if err:
         flash(err, "error")
-    else:
-        flash("Containment recorded on %s." % record.get("report_no"), "success")
+        return _ncr_page(ncr_id, form)
+    flash("Containment recorded on %s." % record.get("report_no"), "success")
     return redirect(url_for("receiving.ncr", ncr_id=ncr_id))
 
 
@@ -891,10 +925,10 @@ def ncr_dispose(ncr_id):
         qa_approved_by_name=profiles.strip_position(form.get("qa_approved_by_name")))
     if err:
         flash(err, "error")
-    else:
-        flash("%s: %s." % (record.get("report_no"),
-                           services.NC_DISPOSITION_LABELS[record["disposition"]]),
-              "success")
+        return _ncr_page(ncr_id, form)
+    flash("%s: %s." % (record.get("report_no"),
+                       services.NC_DISPOSITION_LABELS[record["disposition"]]),
+          "success")
     return redirect(url_for("receiving.ncr", ncr_id=ncr_id))
 
 
@@ -907,8 +941,8 @@ def ncr_close(ncr_id):
         supplier_response=request.form.get("supplier_response") or "")
     if err:
         flash(err, "error")
-    else:
-        flash("%s closed." % record.get("report_no"), "success")
+        return _ncr_page(ncr_id, request.form)
+    flash("%s closed." % record.get("report_no"), "success")
     return redirect(url_for("receiving.ncr", ncr_id=ncr_id))
 
 

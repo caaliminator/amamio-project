@@ -1,0 +1,17 @@
+{# Harvest location and tree type: free text, with what was typed before as
+   suggestions.  `values` = a form or a container. #}
+{% macro origin_lists(origins) %}
+<datalist id="honeyLocations">{% for v in origins[0] %}<option value="{{ v }}"></option>{% endfor %}</datalist>
+<datalist id="honeyTrees">{% for v in origins[1] %}<option value="{{ v }}"></option>{% endfor %}</datalist>
+{% endmacro %}
+{% macro origin_fields(values, origins) %}
+<div class="form-grid cols-2">
+  <div class="form-row"><label class="form-label" for="harvest_location">Harvest location</label>
+    <input type="text" id="harvest_location" name="harvest_location" maxlength="120" list="honeyLocations" autocomplete="off"
+           value="{{ values.harvest_location or '' }}" placeholder="e.g. town or farm"></div>
+  <div class="form-row"><label class="form-label" for="tree_type">Tree type</label>
+    <input type="text" id="tree_type" name="tree_type" maxlength="120" list="honeyTrees" autocomplete="off"
+           value="{{ values.tree_type or '' }}" placeholder="e.g. coconut, acacia"></div>
+</div>
+{{ origin_lists(origins) }}
+{% endmacro %}

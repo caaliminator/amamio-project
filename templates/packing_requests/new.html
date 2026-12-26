@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Ask for packing stock{% endblock %}
+{% block content %}
+{% set back = url_for('packing_requests.index') %}
+<a class="back-link" href="{{ back }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Packing Requests</span></a>
+
+{% if not channels %}
+<div class="card"><div class="empty">
+  <div class="empty-icon">{{ icon('users', 30) }}</div>
+  <div class="empty-title">No packing team yet</div>
+  <p class="muted">{{ no_team }}</p>
+</div></div>
+{% else %}
+
+{% macro product_card(line) %}
+<div class="line-card" data-line>
+  <div class="line-card-head">
+    <span class="line-card-num">Product</span>
+    <button type="button" class="line-remove" data-remove-line aria-label="Remove">&times;</button>
+  </div>
+  <div class="form-row">
+    <label class="form-label">Product <span class="req">*</span></label>
+    <select name="product_id" class="js-item">
+      <option value="">Choose a product…</option>
+      {% for p in products %}
+      <option value="{{ p.id }}" data-name="{{ p.label }}" data-unit="{{ p.unit }}" data-stock="{{ '%.10g'|format(p.stock_qty|float) }}" {{ 'selected' if line and line.item_id == p.id|string }}>{{ p.label }}</option>
+      {% endfor %}
+    </select>
+    <div class="form-hint js-held"></div>
+  </div>
+  <div class="form-grid cols-2">
+    <div class="form-row">
+      <label class="form-label">Ordered by customers</label>
+      <div class="big-field"><input type="number" name="ordered_qty" min="0" step="1" inputmode="numeric" value="{{ line.ordered_qty if line else '' }}"><span class="unit js-unit">pcs</span></div>
+    </div>
+    <div class="form-row">
+      <label class="form-label">Ask Production for <span class="req">*</span></label>
+      <div class="big-field"><input type="number" name="requested_qty" min="0" step="1" inputmode="numeric" value="{{ line.requested_qty if line else '' }}"><span class="unit js-unit">pcs</span></div>
+    </div>
+  </div>
+  <div class="form-row js-reason" {{ '' if line and line.reason else 'hidden' }}>
+    <label class="form-label">Why is it not the same as ordered? <span class="req">*</span></label>
+    <input type="text" name="reason" maxlength="200" list="reasonIdeas" autocomplete="off" value="{{ line.reason if line else '' }}">
+  </div>
+</div>
+{% endmacro %}
+
+{% macro material_card(line) %}
+<div class="line-card" data-line>
+  <div class="line-card-head">
+    <span class="line-card-num">Packing material</span>
+    <button type="button" class="line-remove" data-remove-line aria-label="Remove">&times;</button>
+  </div>
+  <div class="form-grid cols-2">
+    <div class="form-row">
+      <label class="form-label">Material <span class="req">*</span></label>
+      <select name="material_id" required class="js-item">
+        <option value="">Choose a material…</option>
+        {% for m in materials %}
+        <option value="{{ m.id }}" data-name="{{ m.name }}" data-unit="{{ m.unit }}" {{ 'selected' if line and line.item_id == m.id|string }}>{{ m.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="form-row">
+      <label class="form-label">How many <span class="req">*</span></label>
+      <div class="big-field"><input type="number" name="material_qty" min="0.01" step="any" required inputmode="decimal" value="{{ line.requested_qty if line else '' }}"><span class="unit js-unit">pcs</span></div>
+    </div>
+  </div>
+</div>
+{% endmacro %}
+
+{% if rest %}
+<div class="card mb">This asks for the rest of <a href="{{ url_for('packing_requests.detail', request_id=rest.id) }}">{{ rest.request_no }}</a>. Its orders are counted there, so "Ordered by customers" stays 0 here. When you record the packing, link it to {{ rest.request_no }}.</div>
+{% endif %}
+<form method="post" class="wizard" data-wizard data-wizard-start="{{ start }}" id="askForm"
+      data-submit-label="Send to Production" data-cancel="{{ back }}">
+  {% if rest %}<input type="hidden" name="rest" value="{{ rest.id }}">{% endif %}
+  <section class="wz-step" data-title="Which orders are these for?">
+    <div class="wz-body">
+      <div class="form-row">
+        <div class="form-label">Platform <span class="req">*</span></div>
+        <div class="chip-choices" data-review-label="Platform">
+          {% for ch in channels %}
+          <label class="chip-choice"><input type="radio" name="channel" value="{{ ch }}" required {{ 'checked' if form.channel == ch or channels|length == 1 }}><span>{{ ch }}</span></label>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="form-grid cols-2">
+        <div class="form-row">
+          <label class="form-label" for="needed_by">Needed by <span class="req">*</span></label>
+          <input type="date" id="needed_by" name="needed_by" required min="{{ today }}" value="{{ form.needed_by or today }}">
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="order_refs">Order references</label>
+          <input type="text" id="order_refs" name="order_refs" maxlength="500" value="{{ form.order_refs or '' }}" placeholder="e.g. Shopee orders of this morning">
+          <div class="form-hint">Optional, but it helps to find the orders later.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wz-step" id="productsStep" data-title="What do you need?"
+           data-hint="Enter what customers ordered and what you ask for. Ask for more or less when you need to, with the reason.">
+    <div class="line-cards" id="lineCards">
+      {% for line in (lines or [none]) %}{{ product_card(line) }}{% endfor %}
+    </div>
+    <button type="button" class="add-line mt-sm" id="addLine">{{ icon('plus', 15) }} Add another product</button>
+    <div class="section-label mt">Packing materials</div>
+    <p class="muted small">Optional. Boxes, tape or bubble wrap.</p>
+    <div class="line-cards" id="materialCards">
+      {% for line in material_lines %}{{ material_card(line) }}{% endfor %}
+    </div>
+    <button type="button" class="add-line mt-sm" id="addMaterial">{{ icon('plus', 15) }} Add a packing material</button>
+  </section>
+
+  <section class="wz-step" data-title="Check and send" data-review data-hint="Production is told right away.">
+    <div class="wz-body">
+      <div class="form-row">
+        <label class="form-label" for="notes">Notes for Production</label>
+        <input type="text" id="notes" name="notes" maxlength="500" value="{{ form.notes or '' }}" placeholder="Optional" data-review-skip>
+      </div>
+    </div>
+  </section>
+</form>
+<datalist id="reasonIdeas">{% for r in reasons %}<option value="{{ r }}"></option>{% endfor %}</datalist>
+<template id="lineTpl">{{ product_card(none) }}</template>
+<template id="materialTpl">{{ material_card(none) }}</template>
+
+<script>
+(function () {
+  var HELD = {{ held|tojson }};
+  var form = document.getElementById("askForm"), step = document.getElementById("productsStep");
+  var cards = document.getElementById("lineCards"), materials = document.getElementById("materialCards");
+  function field(c, name) { return c.querySelector("[name=" + name + "]"); }
+  function num(c, name) { return parseFloat(field(c, name).value) || 0; }
+  function item(c) { var s = c.querySelector("select"); return s.options[s.selectedIndex]; }
+  function differs(c) { return !!item(c).value && field(c, "requested_qty").value !== "" && num(c, "ordered_qty") !== num(c, "requested_qty"); }
+  function sync() {
+    var ch = form.querySelector("[name=channel]:checked"), held = (ch && HELD[ch.value]) || {};
+    [[cards, "Product "], [materials, "Packing material "]].forEach(function (g) {
+      var all = g[0].querySelectorAll("[data-line]");
+      all.forEach(function (c, i) {
+        var o = item(c), unit = o.getAttribute("data-unit") || "pcs";
+        c.querySelector(".line-card-num").textContent = g[1] + (i + 1);
+        c.querySelectorAll(".js-unit").forEach(function (u) { u.textContent = unit; });
+        if (g[0] !== cards) return;
+        c.querySelector(".js-held").textContent = !o.value ? "" : "Your team holds " + (held[o.value] || 0) + ". Production has " +
+          (o.getAttribute("data-stock") || 0) + " in finished goods.";
+        c.querySelector(".js-reason").hidden = !differs(c);
+      });
+    });
+  }
+  function add(list, tplId) {
+    var node = document.getElementById(tplId).content.firstElementChild.cloneNode(true);
+    list.appendChild(node); sync(); node.querySelector("select").focus();
+  }
+  document.getElementById("addLine").addEventListener("click", function () { add(cards, "lineTpl"); });
+  document.getElementById("addMaterial").addEventListener("click", function () { add(materials, "materialTpl"); });
+  step.addEventListener("click", function (e) {
+    var b = e.target.closest("[data-remove-line]");
+    if (b) { b.closest("[data-line]").remove(); sync(); }
+  });
+  // What is asked for follows what was ordered until it is changed by hand.
+  step.addEventListener("input", function (e) {
+    var c = e.target.closest("[data-line]");
+    if (e.target.name === "requested_qty") c.dataset.own = "1";
+    if (e.target.name === "ordered_qty" && !c.dataset.own) field(c, "requested_qty").value = e.target.value;
+    sync();
+  });
+  cards.querySelectorAll("[data-line]").forEach(function (c) { if (differs(c)) c.dataset.own = "1"; });
+  form.addEventListener("change", sync);
+  sync();
+
+  step.addEventListener("wz:validate", function (e) {
+    var problem = "", seen = {}, any = materials.querySelector("[data-line]");
+    cards.querySelectorAll("[data-line]").forEach(function (c) {
+      var o = item(c), name = o.getAttribute("data-name");
+      if (problem) return;
+      if (!o.value) { if (num(c, "ordered_qty") || num(c, "requested_qty")) problem = "Choose the product for every line."; return; }
+      any = true;
+      if (seen[o.value]) problem = name + " is on the request twice. Put it on one line.";
+      else if (field(c, "requested_qty").value === "") problem = "Enter how many " + name + " to ask for.";
+      else if (!num(c, "ordered_qty") && !num(c, "requested_qty")) problem = "Enter how many " + name + " were ordered, or are needed.";
+      else if (differs(c) && !field(c, "reason").value.trim()) problem = name + ": write why you ask for a different number than was ordered.";
+      seen[o.value] = 1;
+    });
+    if (!problem && !any) problem = "Add at least one product or packing material.";
+    if (problem) { e.preventDefault(); e.detail.message = problem; }
+  });
+  step.reviewHtml = function () {
+    var esc = window.IMS.esc, out = "";
+    cards.querySelectorAll("[data-line]").forEach(function (c) {
+      var o = item(c);
+      if (o.value) out += "<dt>" + esc(o.getAttribute("data-name")) + "</dt><dd>" + num(c, "requested_qty") + " asked for, " + num(c, "ordered_qty") +
+        " ordered" + (differs(c) ? " · " + esc(field(c, "reason").value) : "") + "</dd>";
+    });
+    materials.querySelectorAll("[data-line]").forEach(function (c) {
+      var o = item(c);
+      if (o.value) out += "<dt>" + esc(o.getAttribute("data-name")) + "</dt><dd>" + num(c, "material_qty") + " " + esc(o.getAttribute("data-unit")) + "</dd>";
+    });
+    return out;
+  };
+})();
+</script>
+{% endif %}
+{% endblock %}

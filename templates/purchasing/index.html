@@ -132,7 +132,7 @@
 <div class="card"><div class="empty" style="padding:24px">
   <div class="empty-icon">{{ icon('orders', 30) }}</div>
   <div class="empty-title">{{ 'No open purchase orders' if show == 'open' else 'No purchase orders yet' }}</div>
-  <p class="muted">Approve a purchase request under <a href="{{ url_for('approvals.index') }}">Approvals</a>; it shows up here to be ordered.</p>
+  <p class="muted">{% if can('approvals') %}Approve a purchase request under <a href="{{ url_for('approvals.index') }}">Approvals</a>; it shows up here to be ordered.{% else %}An approved purchase request shows up here to be ordered.{% endif %}</p>
 </div></div>
 {% endif %}
 {% endblock %}

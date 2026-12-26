@@ -49,7 +49,9 @@
         </div>
         <div role="cell">
           {% if p.pay.issued %}
-          <span class="pay-chip pay-{{ p.paid_state|lower|replace(' ', '-') }}">{{ p.paid_state }}</span>
+          {% if p.paid_state %}<span class="pay-chip pay-{{ p.paid_state|lower|replace(' ', '-') }}">{{ p.paid_state }}</span>
+          {% elif p.pay.paid > 0.005 %}<div class="prt-small">{{ p.pay.paid|peso }} paid</div>
+          {% else %}<span class="muted small">—</span>{% endif %}
           {% if p.pay.balance > 0.005 %}<div class="prt-small">{{ p.pay.balance|peso }} owed</div>{% endif %}
           {% else %}<span class="muted small">Not issued yet</span>{% endif %}
         </div>

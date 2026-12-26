@@ -12,6 +12,7 @@
 <div class="figures mb">
   <div class="figure"><div class="figure-label">Purchases (issued POs)</div><div class="figure-value">{{ totals.purchases|peso }}</div></div>
   <div class="figure"><div class="figure-label">Paid</div><div class="figure-value">{{ totals.payments|peso }}</div></div>
+  {% if totals.cancelled %}<div class="figure"><div class="figure-label">Cancelled POs</div><div class="figure-value">{{ totals.cancelled|peso }}</div></div>{% endif %}
   <div class="figure {{ 'is-bad' if totals.balance > 0.005 }}"><div class="figure-label">Balance owed · {{ totals.owing }} supplier(s)</div><div class="figure-value">{{ totals.balance|peso }}</div></div>
 </div>
 
@@ -27,7 +28,7 @@
   <div class="table-wrap">
     <table class="table">
       <thead><tr><th>Supplier</th><th>Category</th><th class="num">Purchases (credit)</th>
-        <th class="num">Paid (debit)</th><th class="num">Balance</th><th>Last activity</th></tr></thead>
+        <th class="num">Paid (debit)</th><th class="num">Cancelled (debit)</th><th class="num">Balance</th><th>Last activity</th></tr></thead>
       <tbody>
         {% for r in rows %}
         <tr>
@@ -35,6 +36,7 @@
           <td>{{ r.category or '—' }}</td>
           <td class="num">{{ r.purchases|peso }}</td>
           <td class="num">{{ r.payments|peso }}</td>
+          <td class="num">{{ r.cancelled|peso if r.cancelled else '—' }}</td>
           <td class="num"><b>{{ r.balance|peso }}</b></td>
           <td>{{ r.last or '—' }}</td>
         </tr>

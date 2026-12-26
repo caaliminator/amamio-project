@@ -116,6 +116,7 @@ def move():
     form = request.form if request.method == "POST" else request.args
     start = 0
     preset = svc._int(form.get("material_id"))
+    preset = preset if db.get("raw_materials", preset) else None
     preset_cat = form.get("category")
     if preset and not preset_cat:
         m = db.get("raw_materials", preset)
@@ -140,7 +141,7 @@ def move():
         start = 3       # from an item page: straight to "how much"
     materials = svc.supplies()
     return render_template(
-        "supplies/move.html", form=form, start=start, preset_cat=preset_cat or "",
+        "supplies/move.html", form=form, item_id=preset, start=start, preset_cat=preset_cat or "",
         materials=materials, categories=services.MATERIAL_CATEGORIES,
         category_of=services.material_category,
         batches=_batch_data(materials),
@@ -203,6 +204,7 @@ def count():
                                               if services.material_category(m) == k])
                        for k in CATEGORY_KEYS},
         system=svc.system_closing(materials, periods),
+        with_teams={p: svc.with_packing_teams(p) for p in periods},
         recent=svc.count_rows(limit=24))
 
 

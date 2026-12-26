@@ -41,8 +41,8 @@
     {% call ct_row('progress', href=href, date=b.start_at,
                    search=(b.batch_no or '') ~ ' ' ~ (b.product_name or '') ~ ' ' ~ (b.next_label or ''),
                    data={'result': b.status_label, 'product': b.product_name}) %}
-      {{ ct_lead('production', b.product_name or '—', href, code=b.batch_no) }}
-      <div role="cell" class="prt-num">{{ b.batch_size|qty(b.unit) }}</div>
+      {{ ct_lead('production', b.title or '—', href, code=b.batch_no) }}
+      <div role="cell" class="prt-num">{{ b.planned_text }}</div>
       <div role="cell" class="prt-date">{{ (b.start_at or '')[:16]|replace('T', ' ') or '—' }}</div>
       <div role="cell" class="prt-date">Next: {{ b.next_label }}{% if b.steps_total %}<div class="prt-small">{{ b.steps_done }} of {{ b.steps_total }} steps done</div>{% endif %}</div>
       <div role="cell" class="prt-cell-end"><a class="btn btn-primary btn-sm" href="{{ href }}">Open {{ icon('arrow-right', 14) }}</a></div>
@@ -62,9 +62,9 @@
     {% call ct_row('finished', href=href, date=b.production_date,
                    search=(b.batch_no or '') ~ ' ' ~ (b.product_name or '') ~ ' ' ~ (b.status_label or ''),
                    data={'result': b.status_label, 'product': b.product_name}) %}
-      {{ ct_lead('clipboard', b.product_name or '—', href, code=b.batch_no) }}
+      {{ ct_lead('clipboard', b.title or '—', href, code=b.batch_no) }}
       <div role="cell" class="prt-date">{{ b.production_date|longdate if b.production_date else '—' }}</div>
-      <div role="cell" class="prt-date">{% if b.status == 'Completed' %}{{ b.actual_yield|qty(b.unit) }}<div class="prt-small">of {{ b.theoretical_yield|qty }}</div>{% else %}—{% endif %}</div>
+      <div role="cell" class="prt-date">{% if b.status == 'Completed' %}{{ b.made_text }}<div class="prt-small">of {{ b.theoretical_yield|qty }} planned</div>{% else %}—{% endif %}</div>
       <div role="cell"><span class="st-chip tone-{{ tones.get(b.badge, 'done') }}">{{ b.status_label }}</span></div>
       <div role="cell" class="prt-cell-end"><a class="btn btn-ghost btn-sm" href="{{ href }}">Open {{ icon('arrow-right', 14) }}</a></div>
     {% endcall %}

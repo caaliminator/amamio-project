@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% from "material_prices/_bits.html" import change, needed_prices with context %}
+{% block title %}Price of {{ m.name }}{% endblock %}
+{% block content %}
+<a class="back-link" href="{{ url_for('material_prices.index') }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Material Prices</span></a>
+
+<div class="record-head">
+  <div>
+    <h1 class="record-title">{{ m.name }}</h1>
+    <div class="muted small">{{ s.category }} · counted by the {{ s.unit }}</div>
+  </div>
+  {% if can('catalog') %}<a class="btn btn-ghost btn-sm" href="{{ url_for('catalog.materials', edit=m.id) }}">{{ 'Enter' if s.current is none else 'Change' }} the cost</a>{% endif %}
+</div>
+
+{{ needed_prices(needed) }}
+
+<div class="figures mb">
+  <div class="figure"><div class="figure-label">Cost now, per {{ s.unit }}</div><div class="figure-value">{{ s.current|unitprice if s.current is not none else 'None yet' }}</div></div>
+  <div class="figure"><div class="figure-label">Cost before</div><div class="figure-value">{{ s.previous|unitprice if s.previous is not none else '—' }}</div></div>
+  <div class="figure"><div class="figure-label">Change</div><div class="figure-value">{{ ('%+g'|format(s.change) ~ '%') if s.change is not none else '—' }}</div></div>
+  <div class="figure"><div class="figure-label">Last paid{% if s.paid %}, per {{ s.paid.po_unit or s.unit }}{% endif %}</div><div class="figure-value">{{ s.paid.po_price|unitprice if s.paid else '—' }}</div></div>
+</div>
+
+<div class="cost-charts mb">
+  <div class="card">
+    <div class="card-title">Price over time, per {{ s.unit }}</div>
+    {% if chart %}
+    {% if legend|length > 1 %}<div class="legend">{% for name, color in legend %}<span><i style="background:{{ color }}"></i>{{ name }}</span>{% endfor %}</div>{% endif %}
+    <div class="chart">{{ chart }}</div>
+    {% else %}<p class="muted">No price yet. It comes from the first purchase order received, or {% if can('catalog') %}<a href="{{ url_for('catalog.materials', edit=m.id) }}">enter the cost on the Materials page</a>{% else %}from the cost an Admin or the Production Team Head enters on the Materials page{% endif %}.</p>{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title">Every price</div>
+  <p class="muted small mb-sm">Newest first. The cost used for batches and stock value is the one with freight and fees.</p>
+  {% if rows %}
+  <div class="table-wrap"><table class="table" data-no-filter>
+    <thead><tr><th>Date</th><th>From</th><th class="num">Supplier's price</th><th class="num">With freight and fees</th><th>Change</th></tr></thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td>{{ r.effective_on|longdate }}</td>
+        <td>{% if r.po_id and can('po_view') %}<a href="{{ url_for('purchasing.detail', po_id=r.po_id) }}">{{ r.reference }}</a>{% else %}{{ r.reference or r.label }}{% endif %}
+          {% set more = [r.supplier_name, r.label if r.reference and not r.po_id, r.by, 'received before prices were kept' if r.po_id and r.history_only]|select|join(' · ') %}{% if more %}<span class="cell-sub">{{ more }}</span>{% endif %}</td>
+        <td class="num">{% if r.needs_price %}Needed{% elif r.price %}{{ r.price|unitprice }}{% if r.unit != m.unit %} per {{ r.unit or 'pc' }}{% endif %}{% else %}No price{% endif %}{% if r.po_price and r.po_unit != r.unit %}<span class="cell-sub">{{ r.po_price|unitprice }} per {{ r.po_unit }}</span>{% endif %}</td>
+        <td class="num">{{ r.landed_price|unitprice if r.landed_price else '—' }}</td>
+        <td>{{ change(r.change) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="muted">Nothing recorded yet.</p>{% endif %}
+</div>
+{% endblock %}

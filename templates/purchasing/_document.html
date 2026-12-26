@@ -4,7 +4,7 @@
 {% from "_paper.html" import doc_signs %}
 {% set pv = preview is defined and preview %}
 {% macro edit(step) %}{% if pv %}<a href="#" class="doc-edit no-print" data-wz-goto="{{ step }}">Edit</a>{% endif %}{% endmacro %}
-{% macro pct(rate) %}{{ '%g'|format(rate|float) }}%{% endmacro %}
+{% macro pct(rate) %}{{ '%.10g'|format(rate|float) }}%{% endmacro %}
 {% set mark = 'Preview' if pv else ('Cancelled' if po.status == 'Cancelled'
                else ('Not yet approved' if po.status in ('Prepared', 'For Final Approval') else '')) %}
 
@@ -80,7 +80,7 @@
         </td>
         <td class="num">{{ it.qty|qty }}</td>
         <td>{{ it.unit }}</td>
-        <td class="num">{{ it.unit_price|peso }}</td>
+        <td class="num">{{ it.unit_price|unitprice if it.unit_price else 'Free' }}</td>
         <td class="num">{{ it.amount|peso }}</td>
       </tr>
       {% endfor %}

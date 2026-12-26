@@ -20,7 +20,7 @@
 <div class="card mb">
   <div class="card-title">Approved Supplier List</div>
   {% if s.approved %}
-  <p class="small" style="margin:0 0 10px">On the list{% if approved_by %} — approved by {{ approved_by }}{% endif %}{% if s.approved_at %} on {{ s.approved_at[:10] }}{% endif %}. It can be ordered from and its deliveries received.</p>
+  <p class="small" style="margin:0 0 10px">On the list{% if approved_by %} — approved by {{ approved_by }}{% endif %}{% if s.approved_at %} on {{ s.approved_at|localday }}{% endif %}. It can be ordered from and its deliveries received.</p>
   {% else %}
   <p class="small" style="margin:0 0 10px">Not on the list. Materials must be purchased from approved suppliers (SOP AFP-WH-SOP-001), so no purchase order can be issued to it and its deliveries can't be received until an Admin approves it.</p>
   {% endif %}

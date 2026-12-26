@@ -23,28 +23,33 @@
 
 <div class="stat-grid mb">
   <div class="stat-card is-primary"><div class="stat-top"><span class="stat-label">Revenue</span></div><div class="stat-value">₱{{ '%.0f'|format(profit.revenue) }}</div><div class="stat-caption">Confirmed &amp; delivered orders</div></div>
-  <div class="stat-card"><div class="stat-top"><span class="stat-label">Gross profit</span></div><div class="stat-value">₱{{ '%.0f'|format(profit.gross_profit) }}</div><div class="stat-caption">Revenue − est. material cost</div></div>
+  <div class="stat-card"><div class="stat-top"><span class="stat-label">Gross profit</span></div><div class="stat-value">₱{{ '%.0f'|format(profit.gross_profit) }}</div><div class="stat-caption">Revenue − est. material cost{% if profit.incomplete %}<br><b>Incomplete:</b> a price or amount is missing for {{ profit.incomplete|length }} product(s) sold{% endif %}</div></div>
   <div class="stat-card"><div class="stat-top"><span class="stat-label">Outstanding</span></div><div class="stat-value">₱{{ '%.0f'|format(profit.outstanding) }}</div><div class="stat-caption">Unpaid balance</div></div>
-  <div class="stat-card"><div class="stat-top"><span class="stat-label">Units produced</span></div><div class="stat-value">{{ '%g'|format(prod_summary.output) }}</div><div class="stat-caption">{{ prod_summary.runs }} production runs</div></div>
+  <div class="stat-card"><div class="stat-top"><span class="stat-label">Units produced</span></div><div class="stat-value">{{ '%.10g'|format(prod_summary.output) }}</div><div class="stat-caption">{{ prod_summary.runs }} production runs</div></div>
 </div>
 
+
+{% if profit.incomplete %}
+<p class="muted small mb">The cost of these products is incomplete, so the real gross profit is lower:
+  {% for p in profit.incomplete %}<b>{{ p.name }}</b> ({{ p.missing|join('; ') }}){{ ', ' if not loop.last }}{% endfor %}.</p>
+{% endif %}
 
 <h2 class="card-title" id="r-receiving" style="font-size:1.3rem;margin-top:30px">Receiving area</h2>
 <div class="stat-grid mb">
   <div class="stat-card is-primary">
     <div class="stat-top"><span class="stat-label">Usable received</span></div>
-    <div class="stat-value">{{ '%g'|format(receiving.good) }}</div>
-    <div class="stat-caption">Across {{ receiving.boxes }} box(es)</div>
+    <div class="stat-value" style="font-size:1.3rem">{{ receiving.good }}</div>
+    <div class="stat-caption">From {{ receiving.checked }} checked box(es) / container(s) of {{ receiving.boxes }}</div>
   </div>
   <div class="stat-card">
     <div class="stat-top"><span class="stat-label">Can't be used + damaged</span></div>
-    <div class="stat-value" style="color:var(--danger)">{{ '%g'|format(receiving.damaged) }}</div>
-    <div class="stat-caption">{{ receiving.damage_rate }}% of everything received</div>
+    <div class="stat-value" style="color:var(--danger);font-size:1.3rem">{{ receiving.damaged }}</div>
+    <div class="stat-caption">With {{ receiving.rejected }} box(es) / container(s) rejected whole</div>
   </div>
   <div class="stat-card">
     <div class="stat-top"><span class="stat-label">Batches</span></div>
     <div class="stat-value">{{ receiving.batches }}</div>
-    <div class="stat-caption">{{ receiving.pending }} box(es) still to check</div>
+    <div class="stat-caption">{{ receiving.pending }} box(es) / container(s) still to check</div>
   </div>
 </div>
 
@@ -52,7 +57,7 @@
   <div class="card-title">Deliveries received</div>
   <div class="table-wrap">
     <table class="table">
-      <thead><tr><th>Reference</th><th>Supplier</th><th>Date</th><th class="num">Boxes</th>
+      <thead><tr><th>Reference</th><th>Supplier</th><th>Date</th><th class="num">Boxes / containers</th>
           <th class="num">Usable</th><th class="num">Can't use + damaged</th><th>Status</th></tr></thead>
       <tbody>
         {% for r in receiving_rows %}
@@ -61,8 +66,8 @@
           <td>{{ r.supplier }}</td>
           <td>{{ r.date }}</td>
           <td class="num">{{ r.boxes }}</td>
-          <td class="num">{{ '%g'|format(r.good|float) }}</td>
-          <td class="num">{{ '%g'|format(r.damaged|float) }}</td>
+          <td class="num">{{ r.good }}</td>
+          <td class="num">{{ r.damaged }}</td>
           <td><span class="badge {{ r.badge }}">{{ r.status }}</span></td>
         </tr>
         {% else %}
@@ -109,8 +114,8 @@
         <tr>
           <td><span class="code">{{ r.code }}</span></td>
           <td>{{ r.date }}</td>
-          <td class="num">{{ '%g'|format(r.kg|float) }}</td>
-          <td class="num">{% if r.moisture %}{{ '%g'|format(r.moisture|float) }}%{% else %}&mdash;{% endif %}</td>
+          <td class="num">{{ '%.10g'|format(r.kg|float) }}</td>
+          <td class="num">{% if r.moisture %}{{ '%.10g'|format(r.moisture|float) }}%{% else %}&mdash;{% endif %}</td>
           <td class="muted">{{ r.appearance or '—' }}</td>
           <td><span class="badge {{ r.badge }}">{{ r.status }}</span></td>
           <td class="muted small">{{ r.disposition or '—' }}</td>
@@ -137,8 +142,8 @@
           <tr>
             <td><span class="badge badge-gold">{{ row.channel }}</span></td>
             <td class="num">{{ row.runs }}</td>
-            <td class="num">{{ '%g'|format(row.qty) }}</td>
-            <td class="num">{{ '%g'|format(row.damaged) }}</td>
+            <td class="num">{{ '%.10g'|format(row.qty) }}</td>
+            <td class="num">{{ '%.10g'|format(row.damaged) }}</td>
             <td class="num">{{ row.open }}</td>
           </tr>
           {% endfor %}
@@ -153,17 +158,18 @@
     <div class="card-title">Per packer</div>
     <div class="table-wrap">
       <table class="table">
-        <thead><tr><th>Packer</th><th class="num">Runs</th><th class="num">Items</th><th>Channels</th></tr></thead>
+        <thead><tr><th>Packer</th><th class="num">Runs</th><th class="num">Items</th><th class="num">Assisted</th><th>Platforms</th></tr></thead>
         <tbody>
           {% for row in packers %}
           <tr>
             <td>{{ row.name }}</td>
             <td class="num">{{ row.runs }}</td>
-            <td class="num">{{ '%g'|format(row.qty) }}</td>
-            <td class="muted small">{{ row.channels }}</td>
+            <td class="num">{{ '%.10g'|format(row.qty) }}</td>
+            <td class="num">{{ row.assisted or '—' }}</td>
+            <td class="muted small">{{ row.channels or '—' }}</td>
           </tr>
           {% else %}
-          <tr><td colspan="4" class="muted">No packing runs recorded yet.</td></tr>
+          <tr><td colspan="5" class="muted">No packing runs recorded yet.</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -184,7 +190,7 @@
           <tr>
             <td><span class="badge badge-gold">{{ row.platform }}</span></td>
             <td class="num">{{ row.orders }}</td>
-            <td class="num">{{ '%g'|format(row.qty) }}</td>
+            <td class="num">{{ '%.10g'|format(row.qty) }}</td>
             <td class="num">₱{{ '%.2f'|format(row.gross) }}</td>
             <td class="num">₱{{ '%.2f'|format(row.net) }}</td>
           </tr>
@@ -229,14 +235,14 @@
       <thead><tr><th>Item</th><th class="num">Damaged</th></tr></thead>
       <tbody>
         {% for row in damage_rows %}
-        <tr><td>{{ row.name }}</td><td class="num">{{ '%g'|format(row.qty) }} {{ row.unit }}</td></tr>
+        <tr><td>{{ row.name }}</td><td class="num">{{ '%.10g'|format(row.qty) }} {{ row.unit }}</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
   <div class="pill-row mt">
-    {% for source, qty in damage_by_source.items() %}
-      <span class="pill">{{ source|capitalize }} · {{ '%g'|format(qty) }}</span>
+    {% for source, units in damage_by_source.items() %}
+      <span class="pill">{{ source|capitalize }} · {% for unit, qty in units.items() %}{{ qty|qty(unit) }}{{ ', ' if not loop.last }}{% endfor %}</span>
     {% endfor %}
   </div>
   {% else %}
@@ -249,7 +255,7 @@
   <div class="stat-card is-primary">
     <div class="stat-top"><span class="stat-label">Maintenance spend</span></div>
     <div class="stat-value">₱{{ '%.0f'|format(maintenance.spend) }}</div>
-    <div class="stat-caption">{{ maintenance.logs }} log entry(ies)</div>
+    <div class="stat-caption">{{ maintenance.logs }} log entry(ies){% if maintenance.on_po %} · parts of {{ maintenance.on_po }} are on a PO{% endif %}</div>
   </div>
   <div class="stat-card">
     <div class="stat-top"><span class="stat-label">Downtime</span></div>
@@ -298,7 +304,7 @@
           <tr>
             <td>{{ m.name }}</td>
             <td><span class="badge badge-muted">{{ m.category }}</span></td>
-            <td class="text-right">{{ '%g'|format(m.stock) }} {{ m.unit }}</td>
+            <td class="text-right">{{ '%.10g'|format(m.stock) }} {{ m.unit }}</td>
             <td class="text-right">₱{{ '%.2f'|format(m.value) }}</td>
             <td>{% if m.low %}<span class="badge badge-danger">LOW</span>{% else %}<span class="badge badge-ok">OK</span>{% endif %}</td>
           </tr>
@@ -317,7 +323,7 @@
           <tr>
             <td>{{ p.name }}</td>
             <td class="muted">{{ p.sku or '—' }}</td>
-            <td class="text-right">{{ '%g'|format(p.stock) }}</td>
+            <td class="text-right">{{ '%.10g'|format(p.stock) }}</td>
             <td class="text-right">₱{{ '%.2f'|format(p.value) }}</td>
           </tr>
           {% endfor %}
@@ -337,7 +343,7 @@
           {% for m in movers %}
           <tr>
             <td>{{ m.name }}</td>
-            <td class="text-right">{{ '%g'|format(m.demand) }}</td>
+            <td class="text-right">{{ '%.10g'|format(m.demand) }}</td>
             <td><span class="badge {{ 'badge-ok' if m.class=='Fast' else 'badge-warn' if m.class=='Medium' else 'badge-muted' }}">{{ m.class }}</span></td>
           </tr>
           {% else %}
@@ -357,8 +363,8 @@
           <tr>
             <td class="muted">{{ o.batch_no or o.id }}</td>
             <td>{{ o.product_name }}</td>
-            <td class="text-right">{{ '%g'|format(o.rejected_qty|float) }}</td>
-            <td class="text-right">{{ '%g'|format(o.damaged_qty|float) }}</td>
+            <td class="text-right">{{ '%.10g'|format(o.rejected_qty|float) }}</td>
+            <td class="text-right">{{ '%.10g'|format(o.damaged_qty|float) }}</td>
           </tr>
           {% else %}
           <tr><td colspan="4" class="muted">No damaged or rejected items recorded.</td></tr>
@@ -377,12 +383,12 @@
       <tbody>
         {% for o in prod_rows %}
         <tr>
-          <td class="muted">{{ (o.timestamp or '')[:16].replace('T',' ') }}</td>
+          <td class="muted">{{ o.timestamp|localtime }}</td>
           <td class="muted">{{ o.batch_no or o.id }}</td>
           <td>{{ o.product_name }}</td>
-          <td class="text-right">{{ '%g'|format(o.output_qty|float) }}</td>
-          <td class="text-right">{{ '%g'|format(o.rejected_qty|float) }}</td>
-          <td class="text-right">{{ '%g'|format(o.damaged_qty|float) }}</td>
+          <td class="text-right">{{ '%.10g'|format(o.output_qty|float) }}</td>
+          <td class="text-right">{{ '%.10g'|format(o.rejected_qty|float) }}</td>
+          <td class="text-right">{{ '%.10g'|format(o.damaged_qty|float) }}</td>
         </tr>
         {% else %}
         <tr><td colspan="6" class="muted">No production runs recorded yet.</td></tr>

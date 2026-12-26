@@ -4,10 +4,10 @@
 <div class="no-print">
   <a class="back-link" href="{{ url_for('receiving.batch', batch_id=batch.id) }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> {{ batch.ref_no }}</span></a>
   {% if fresh %}
-  <div class="next-action">
+  <div class="next-action" data-whats-next>
     <div class="next-action-text">
       <b>Saved. Now print the labels.</b>
-      <span>Stick one label on each box. The production team was notified that {{ boxes|length }} box(es) are waiting at the Receiving Area.</span>
+      <span>Stick one label on each box. The Production Team Head or the Receiving Team Head then inspects {{ boxes|length }} box(es); the production team was notified.</span>
     </div>
     <div class="flex gap-sm wrap">
       <button class="btn btn-primary" type="button" onclick="window.print()">{{ icon('printer', 16) }} Print {{ boxes|length }} label(s)</button>

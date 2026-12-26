@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ team.name if team else 'Add a packing team' }}{% endblock %}
+{% block content %}
+<div class="focus">
+<a class="back-link" href="{{ url_for('packing_teams.index') }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Packing Teams</span></a>
+<div class="page-head"><h1 class="page-title">{{ team.name if team else 'Add a packing team' }}</h1></div>
+
+<form method="post" class="card">
+  <div class="form-row" style="max-width:420px">
+    <label class="form-label" for="name">Team name <span class="req">*</span></label>
+    <input type="text" id="name" name="name" maxlength="60" required value="{{ v.name or '' }}" placeholder="e.g. Shopee Team">
+  </div>
+  <div class="form-row">
+    <div class="form-label">Platforms it packs <span class="req">*</span></div>
+    {% if others|length == channels|length %}
+    <p class="muted small mb-sm">Every platform has a team already. Open the team that packs it now, untick the platform there and save, then add this team.</p>
+    {% endif %}
+    <div class="tick-grid">
+      {% for c in channels %}
+      <label class="tick-tile {{ 'is-taken' if c in others }}"><input type="checkbox" name="channel" value="{{ c }}" {{ 'checked' if c in v.channels }} {{ 'disabled' if c in others }}>
+        <span>{{ icon('check', 14) }}</span><b>{{ c }}{% if c in others %}<small>Packed by {{ others[c] }}</small>{% endif %}</b></label>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="form-row">
+    <div class="form-label">Packers</div>
+    {% if packers %}
+    <div class="tick-grid">
+      {% for u in packers %}
+      <label class="tick-tile"><input type="checkbox" name="member_id" value="{{ u.id }}" {{ 'checked' if u.id|string in v.members }}>
+        <span>{{ icon('check', 14) }}</span><b>{{ u.name }}{% if u.now_in and (not team or u.now_in != team.name) %}<small>Now in {{ u.now_in }}</small>{% elif not u.now_in %}<small>Not in a team</small>{% endif %}</b></label>
+      {% endfor %}
+    </div>
+    <div class="form-hint">A packer is in one team. Ticking someone from another team moves them here.</div>
+    {% else %}<p class="muted">There are no active packing team members yet.</p>{% endif %}
+  </div>
+  <button class="btn btn-primary" type="submit">Save the team</button>
+</form>
+</div>
+{% endblock %}

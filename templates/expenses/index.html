@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% from "material_prices/_bits.html" import change with context %}
+{% block title %}Expenses{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Expenses</h1>
+    <p class="page-sub">Everything that was spent, by {{ f.by }}: {{ f.from.isoformat()|longdate }} to {{ f.to.isoformat()|longdate }}.</p>
+  </div>
+  <div class="page-head-actions">
+    <a class="btn btn-ghost btn-sm" href="{{ link('expenses.export_csv') }}">{{ icon('in', 15) }} Download CSV</a>
+    <a class="btn btn-primary" href="{{ url_for('expenses.new') }}">{{ icon('plus', 16) }} Add an expense</a>
+  </div>
+</div>
+
+{# One row of filters, above everything they affect. #}
+<form method="get" class="toolbar cost-filters">
+  <input type="hidden" name="by" value="{{ f.by }}">
+  <div class="flex gap-sm wrap">
+    <input type="date" name="from" value="{{ f.from.isoformat() }}" aria-label="From">
+    <input type="date" name="to" value="{{ f.to.isoformat() }}" aria-label="To">
+    <select name="category" aria-label="Category">
+      <option value="">All categories</option>
+      {% for c in categories %}<option {{ 'selected' if c == f.category }}>{{ c }}</option>{% endfor %}
+    </select>
+    <button class="btn btn-ghost btn-sm" type="submit">Show</button>
+    {% if f.custom or f.category %}<a class="btn btn-ghost btn-sm" href="{{ url_for('expenses.index', by=f.by) }}">Clear</a>{% endif %}
+  </div>
+  <div class="seg" aria-label="Group by">
+    {% for key, label in grains %}<a href="{{ link(by=key) }}" class="{{ 'is-active' if f.by == key }}">{{ label }}</a>{% endfor %}
+  </div>
+</form>
+{% if f.note %}<p class="muted small mb">{{ f.note }}</p>{% endif %}
+
+<div class="figures mb">
+  <div class="figure"><div class="figure-label">Total spent</div><div class="figure-value">{{ r.total|peso }}</div></div>
+  <div class="figure"><div class="figure-label">The {{ r.days }} days before</div><div class="figure-value">{{ r.previous|peso }}</div></div>
+  <div class="figure"><div class="figure-label">Change</div><div class="figure-value">{{ ('%+g'|format(r.change) ~ '%') if r.change is not none else '—' }}</div></div>
+  {% if r.periods|length > 1 %}{% set now, before = r.periods[-1], r.periods[-2] %}
+  <div class="figure"><div class="figure-label">{{ now.label }}{{ ' so far' if now.end > f.to }}</div><div class="figure-value">{{ now.total|peso }}</div><div class="prt-small muted">{{ before.label }}: {{ before.total|peso }}</div></div>{% endif %}
+  {% if r.biggest and not f.category %}<div class="figure"><div class="figure-label">Most spent on</div><div class="figure-value">{{ r.biggest.share }}%</div><div class="prt-small muted">{{ r.biggest.name }}</div></div>{% endif %}
+</div>
+
+<div class="card mb">
+  <div class="card-title">What is counted</div>
+  <ul class="plain-list small">
+    <li>Purchase orders ({{ r.sources[0].total|peso }}): on the day they were approved, each item under its own category. As on the supplier's ledger, a cancelled PO is left out, even if part of it came in, and a PO closed with less delivered counts in full.</li>
+    <li>Equipment maintenance ({{ r.sources[1].total|peso }}): work started or done, unless its parts were bought on a PO.</li>
+    <li>Expenses typed in here ({{ r.sources[2].total|peso }}).</li>
+    <li>Not added: payments to suppliers, because they pay for the POs above, and the cost of batches, because it is the same materials being used.</li>
+    <li>Labor, freight and other costs typed on a batch are for batch costing only. Enter wages and deliveries here.</li>
+  </ul>
+</div>
+
+{% if r.lines %}
+<div class="cost-charts mb">
+  <div class="card">
+    <div class="card-title">Spent per {{ f.by }}</div>
+    {% if series|length > 1 %}<div class="legend">{% for s in series %}<span><i style="background:{{ colors[s] }}"></i>{{ s }}</span>{% endfor %}</div>{% endif %}
+    <div class="chart">{{ chart }}</div>
+    {% if rest in series and not f.category %}<p class="muted small mt-sm">{{ rest }}: cleaning &amp; production supplies, office supplies, marketplace fees and other. Each is on its own in the table.</p>{% endif %}
+  </div>
+  {% if not f.category %}
+  <div class="card">
+    <div class="card-title">By category</div>
+    {{ bars }}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+<div class="card mb">
+  <div class="card-title">Category by {{ f.by }}</div>
+  <div class="table-wrap"><table class="table exp-table" data-no-filter data-no-paginate>
+    <thead><tr><th>Category</th>{% for p in r.periods %}<th class="num">{{ p.label }}</th>{% endfor %}<th class="num">Total</th><th class="num">Before</th><th>Change</th></tr></thead>
+    <tbody>
+      {% for c in r.categories %}
+      <tr><td>{{ c.name }}</td>{% for v in c.cells %}<td class="num">{% if v %}{{ v|peso }}{% else %}<span class="muted">0</span>{% endif %}</td>{% endfor %}<td class="num"><b>{{ c.total|peso }}</b></td><td class="num">{{ c.previous|peso }}</td><td>{{ change(c.change) }}</td></tr>
+      {% endfor %}
+    </tbody>
+    <tfoot><tr><th>Total</th>{% for p in r.periods %}<th class="num">{{ p.total|peso }}</th>{% endfor %}<th class="num">{{ r.total|peso }}</th><th class="num">{{ r.previous|peso }}</th><th>{{ change(r.change) }}</th></tr></tfoot>
+  </table></div>
+  <p class="muted small mt-sm">Before: {{ r.previous_from.isoformat()|longdate }} to {{ r.previous_to.isoformat()|longdate }}.</p>
+</div>
+
+<div class="card mb">
+  <div class="card-title">Every line</div>
+  {% if lines %}
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>Date</th><th>For</th><th>Category</th><th>From</th><th class="num">Amount</th></tr></thead>
+    <tbody>
+      {% for l in lines %}
+      <tr>
+        <td>{{ l.date|longdate }}</td>
+        <td>{{ l.description }}{% if l.qty or l.payee %}<span class="cell-sub">{{ l.qty|qty(l.unit) if l.qty }}{{ ' · ' if l.qty and l.payee }}{{ l.payee }}</span>{% endif %}</td>
+        <td>{{ l.category }}</td>
+        <td>{% set words = l.reference if l.source != 'expense' else 'Expense no. %d'|format(l.source_id) %}{% if l.url %}<a href="{{ l.url }}">{{ words }}</a>{% else %}{{ words }}{% endif %}<span class="cell-sub">{{ l.source_label }}{% if l.source == 'expense' and l.reference %} · {{ l.reference }}{% endif %}</span></td>
+        <td class="num">{{ l.amount|peso }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <div class="empty">
+    <div class="empty-icon">{{ icon('wallet', 30) }}</div>
+    <div class="empty-title">Nothing spent{{ ' on ' ~ f.category if f.category }} in these dates</div>
+    <p class="muted">Approved purchase orders and maintenance costs appear by themselves. Add the rest here.</p>
+  </div>
+  {% endif %}
+</div>
+
+{% if voided %}
+<details class="card">
+  <summary class="card-title" style="cursor:pointer;margin:0">Voided expenses · {{ voided|length }}</summary>
+  <div class="table-wrap mt"><table class="table" data-no-filter>
+    <thead><tr><th>Date</th><th>For</th><th>Reason</th><th class="num">Amount</th></tr></thead>
+    <tbody>{% for e in voided %}<tr><td>{{ e.spent_on|longdate }}</td><td><a href="{{ url_for('expenses.detail', expense_id=e.id) }}">{{ e.description }}</a></td><td>{{ e.void_reason }}</td><td class="num">{{ e.amount|peso }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</details>
+{% endif %}
+{% endblock %}

@@ -51,17 +51,17 @@
 {% set group = rows|selectattr('status', 'equalto', status)|list %}
 {% if group or key == 'waiting' %}
 {% call ct_box(key, label, sub, tone, ico, group|length, ['Record', 'Kind', 'Added', 'Decision', ''],
-               'minmax(240px, 2.4fr) minmax(110px, .9fr) minmax(150px, 1.1fr) minmax(160px, 1.2fr) minmax(150px, auto)',
+               'minmax(225px, 2.4fr) minmax(105px, .9fr) minmax(145px, 1.1fr) minmax(155px, 1.2fr) minmax(150px, auto)',
                empty='No record here matches.') %}
   {% for r in group %}
     {% set href = url_for('additions.detail', req_id=r.id) %}
-    {% call ct_row(key, href=href, date=r.created_at,
+    {% call ct_row(key, href=href, date=r.created_at|localday,
                    search=r.title ~ ' ' ~ r.kind_label ~ ' ' ~ (r.requested_by_name or '') ~ ' ' ~ (r.decided_by_name or '') ~ ' ' ~ (r.remarks or ''),
                    data={'kind': r.kind_label}) %}
       {% if r.remarks %}{% call ct_lead(kind_icons.get(r.kind, 'plus'), r.title, href) %}“{{ r.remarks }}”{% endcall %}
       {% else %}{{ ct_lead(kind_icons.get(r.kind, 'plus'), r.title, href) }}{% endif %}
       <div role="cell"><span class="st-chip tone-done">{{ r.kind_label }}</span></div>
-      <div role="cell" class="prt-date">{{ (r.created_at or '')[:10]|longdate if r.created_at else '—' }}
+      <div role="cell" class="prt-date">{{ r.created_at|localday|longdate if r.created_at else '—' }}
         <div class="prt-small">by {{ r.requested_by_name or '—' }}</div></div>
       <div role="cell"><span class="st-chip tone-{{ tone }}">{{ 'Waiting for approval' if r.status == statuses[0] else r.status }}</span>
         {% if r.decided_by_name %}<div class="prt-small">{{ r.status|lower }} by {{ r.decided_by_name }}</div>{% endif %}</div>

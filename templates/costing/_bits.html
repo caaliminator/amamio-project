@@ -1,0 +1,28 @@
+{# A cost that is not complete, or only an estimate, always says so. #}
+{% macro cost_flags(c) %}
+{%- if c.estimated %}<span class="st-chip st-chip-sm tone-amber" title="Finished before costs were kept: worked out at today's prices">Estimated at today's prices</span>{% endif %}
+{%- if c.missing_cost or c.missing_income %} <span class="st-chip st-chip-sm tone-red" title="{{ (c.missing_cost + c.missing_income)|join('; ') }}">Incomplete</span>{% endif %}
+{%- endmacro %}
+
+{# Selling prices that no longer keep their margin.  Only an admin applies one. #}
+{% macro price_cards(suggestions) %}
+{% if suggestions %}
+<div class="section-label">Selling prices to look at</div>
+<div class="line-cards mb">
+  {% for s in suggestions %}
+  <div class="line-card">
+    <div class="line-card-head"><span class="line-card-num">{{ s.name }}</span><b>{{ s.price|peso }} → {{ s.suggested|peso }}</b></div>
+    <p class="small muted">One piece now costs {{ s.new_cost|peso }} (batch {{ s.batch_no }}), up from {{ s.old_cost|peso }} (batch {{ s.from_batch }}). {{ s.suggested|peso }} keeps the {{ s.margin }}% margin it had.</p>
+    {% if is_admin %}
+    <form method="post" action="{{ url_for('costing.apply_price', product_id=s.product_id) }}" class="cost-price"
+          data-confirm="Change the selling price of {{ s.name }}?" data-confirm-text="Customer orders made from now on use the new price." data-confirm-label="Change the price">
+      <label class="form-label" for="price_{{ s.product_id }}">New price (₱)</label>
+      <input type="number" id="price_{{ s.product_id }}" name="price" min="0.01" step="0.01" required inputmode="decimal" value="{{ '%.2f'|format(s.suggested) }}">
+      <button class="btn btn-primary btn-sm" type="submit">Use this price</button>
+    </form>
+    {% else %}<p class="small">An admin decides whether to change the price.</p>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endmacro %}

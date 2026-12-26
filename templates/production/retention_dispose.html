@@ -24,11 +24,11 @@
   <div class="card-title">Dispose of this sample</div>
   <div class="form-row">
     <label class="form-label" for="disposal_date">Disposal date <span class="req">*</span></label>
-    <input type="date" id="disposal_date" name="disposal_date" required value="{{ today }}" min="{{ s.prod_date }}">
+    <input type="date" id="disposal_date" name="disposal_date" required value="{{ form.disposal_date or today }}" min="{{ s.prod_date }}" max="{{ today }}">
   </div>
   <div class="form-row">
     <label class="form-label" for="remarks">Remarks</label>
-    <input type="text" id="remarks" name="remarks" maxlength="300" placeholder="e.g. expired, no complaints received — discarded">
+    <input type="text" id="remarks" name="remarks" maxlength="300" value="{{ form.remarks or '' }}" placeholder="e.g. expired, no complaints received — discarded">
   </div>
   <button class="btn btn-primary" type="submit">{{ icon('check', 16) }} Mark as disposed</button>
 </form>

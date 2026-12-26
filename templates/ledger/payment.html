@@ -39,7 +39,7 @@
     <a class="att" href="{{ url_for('ledger.attachment', payment_id=p.id, n=a.n) }}" target="_blank" rel="noopener">
       <span class="att-thumb">{% if a.kind == 'image' %}<img src="{{ url_for('ledger.attachment', payment_id=p.id, n=a.n) }}" alt="" loading="lazy">{% else %}{{ icon('reports', 34) }}{% endif %}</span>
       <span class="att-name">{{ a.label or a.name }}</span>
-      <span class="att-sub">{{ 'PDF' if a.kind == 'pdf' else 'Picture' }}{% if a.label %} · {{ a.name }}{% endif %}<br>{{ (a.added_at or '')[:10] }}{% if a.added_by_name %} · {{ a.added_by_name }}{% endif %}</span>
+      <span class="att-sub">{{ 'PDF' if a.kind == 'pdf' else 'Picture' }}{% if a.label %} · {{ a.name }}{% endif %}<br>{{ a.added_at|localday }}{% if a.added_by_name %} · {{ a.added_by_name }}{% endif %}</span>
     </a>
     {% endfor %}
   </div>

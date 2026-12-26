@@ -28,23 +28,23 @@
 </div>
 
 {% if can_decide and req.status == 'Pending Approval' %}
-<div class="next-action">
-  <div class="next-action-text"><b>Next: check it (initial approval)</b><span>Approve, change quantities, or reject. Once you approve it, it goes to the Super Admin for the final approval.</span></div>
+<div class="next-action" data-whats-next>
+  <div class="next-action-text"><b>Next: check it (initial approval)</b><span>{{ page_next.text }}</span></div>
   <a class="btn btn-primary" href="{{ url_for('approvals.decide', request_id=req.id) }}">Check request</a>
 </div>
 {% elif can_decide %}
-<div class="next-action">
-  <div class="next-action-text"><b>Next: final approval</b><span>Checked by {{ req.checked_by_name or 'the Admin' }}. Approve, change quantities, or reject; the requester is told.</span></div>
+<div class="next-action" data-whats-next>
+  <div class="next-action-text"><b>Next: final approval</b><span>{{ page_next.text }}</span></div>
   <a class="btn btn-primary" href="{{ url_for('approvals.decide', request_id=req.id) }}">Review for final approval</a>
 </div>
 {% elif can_order %}
-<div class="next-action">
-  <div class="next-action-text"><b>Next: prepare the purchase order</b><span>The approved items go onto a PO for the supplier.</span></div>
+<div class="next-action" data-whats-next>
+  <div class="next-action-text"><b>Next: prepare the purchase order</b><span>{{ page_next.text }}</span></div>
   <a class="btn btn-primary" href="{{ url_for('purchasing.new', request_id=req.id) }}">Prepare purchase order</a>
 </div>
 {% elif waiting_on %}
-<div class="next-action">
-  <div class="next-action-text"><b>Waiting for {{ waiting_on }}</b><span>{% if req.checked_by_name %}Checked by {{ req.checked_by_name }}. {% endif %}They have been notified. The requester gets a notification once it is decided.</span></div>
+<div class="next-action" data-whats-next>
+  <div class="next-action-text"><b>Waiting for {{ waiting_on }}</b><span>{{ page_next.text }}</span></div>
 </div>
 {% endif %}
 
@@ -67,34 +67,36 @@
             {% set sub = [it.purpose_use, it.budget_category, it.remark or it.note] | select | join(' · ') %}
             {% if sub %}<div class="muted small">{{ sub }}</div>{% endif %}</td>
           <td class="num nowrap">{{ it.requested_qty|qty(it.unit) }}</td>
-          <td class="num">{{ it.est_unit_cost|peso if it.est_unit_cost else '—' }}</td>
+          <td class="num">{{ it.est_unit_cost|unitprice if it.est_unit_cost else '—' }}</td>
           <td class="num">{{ it.est_total|peso if it.est_total else '—' }}</td>
           <td>{{ it.preferred_supplier or '—' }}</td>
           <td class="num">{{ it.approved_qty|qty if it.approved_qty is not none else '—' }}</td>
           <td><span class="badge {{ status_badge.get(it.status, 'badge-muted') }}">{{ it.status }}</span></td>
-          <td>{% if it.po_id %}<a href="{{ url_for('purchasing.detail', po_id=it.po_id) }}">{{ it.po_no }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td>{% if it.po_id and can('po_view') %}<a href="{{ url_for('purchasing.detail', po_id=it.po_id) }}">{{ it.po_no }}</a>{% elif it.po_id %}{{ it.po_no }}{% else %}<span class="muted">—</span>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
-      <tfoot><tr><td colspan="4">Total estimated purchase cost</td><td class="num">{{ row.total|peso }}</td><td colspan="4"></td></tr></tfoot>
+      <tfoot><tr><td colspan="4">Total estimated purchase cost, as requested</td><td class="num">{{ row.requested_total|peso }}</td><td colspan="4"></td></tr>
+        {% if row.approved_total is not none and row.approved_total != row.requested_total %}
+        <tr><td colspan="4"><b>As approved</b></td><td class="num"><b>{{ row.approved_total|peso }}</b></td><td colspan="4"></td></tr>{% endif %}</tfoot>
     </table>
   </div>
 </div>
 
 <div class="note-grid mb">
   {% call note_card("Requester's notes / special instructions", "requests", who=row.requested_by, when=row.date_requested) %}
-    {{ note_text(req.notes or (req.remarks if req.type != 'general'), "No notes from the requester.") }}
+    {{ note_text(row.notes, "No notes from the requester.") }}
     {% if req.type == 'production' %}{{ note_hint("Ingredients for " ~ (req.product_name or 'a production run') ~ ((" × " ~ (req.qty|qty)) if req.qty else '') ~ ".") }}{% endif %}
   {% endcall %}
   {% if req.checked_by_name or req.check_remarks %}
-  {% call note_card("Checked by the Admin", "approvals", who=req.checked_by_name, when=(req.checked_at or '')[:10], tone="green") %}
+  {% call note_card("Checked by the Admin", "approvals", who=req.checked_by_name, when=req.checked_at|localday, tone="green") %}
     {{ note_text(req.check_remarks, "No remarks from the Admin.") }}
   {% endcall %}
   {% endif %}
-  {% if req.remarks and req.type == 'general' %}
-  {% call note_card("Approver's remarks", "check", who=req.approved_by_name, when=(req.decided_at or '')[:10],
+  {% if row.approver_remarks %}
+  {% call note_card("Approver's remarks", "check", who=req.approved_by_name, when=req.decided_at|localday,
                     tone=('red' if req.status == 'Rejected' else 'green')) %}
-    {{ note_text(req.remarks) }}
+    {{ note_text(row.approver_remarks) }}
   {% endcall %}
   {% endif %}
 </div>
@@ -104,7 +106,7 @@
   <dl class="review-list">
     <dt>Requested by</dt><dd>{{ row.requested_by }} · {{ row.date_requested }}</dd>
     {% if req.dept_head_name %}<dt>Approved by (dept. head)</dt><dd>{{ req.dept_head_name }}{% if req.dept_head_position %} — {{ req.dept_head_position }}{% endif %} · {{ req.dept_approved_at }}</dd>{% endif %}
-    <dt>Checked by</dt><dd>{{ req.checked_by_name or '—' }}{% if req.checked_by_name and (req.checked_at or decided_on) %} · {{ (req.checked_at or decided_on)[:10] }}{% endif %}</dd>
+    <dt>Checked by</dt><dd>{{ req.checked_by_name or '—' }}{% if req.checked_by_name and (req.checked_at or decided_on) %} · {{ (req.checked_at or decided_on)|localday }}{% endif %}</dd>
     <dt>Approved by</dt><dd>{{ req.approved_by_name or '—' }}{% if req.approved_by_name and decided_on %} · {{ decided_on }}{% endif %}</dd>
     <dt>Purchasing / Procurement</dt><dd>{{ req.purchasing_by_name or '—' }}{% if req.purchasing_date %} · {{ req.purchasing_date }}{% endif %}</dd>
   </dl>
@@ -119,7 +121,7 @@
                'minmax(220px, 2.2fr) 70px minmax(120px, 1fr) minmax(120px, 1fr) minmax(110px, .9fr) minmax(130px, auto)',
                tabbed=false) %}
   {% for po in orders %}
-    {% set po_url = url_for('purchasing.detail', po_id=po.id) %}
+    {% set po_url = url_for('purchasing.detail', po_id=po.id) if can('po_view') else '' %}
     {% call ct_row('orders', href=po_url, date=po.po_date, search=po.po_no ~ ' ' ~ po.supplier_name) %}
       {{ ct_lead('orders', po.supplier_name, po_url, code=po.po_no) }}
       <div role="cell" class="prt-num">{{ po['items']|length }}</div>

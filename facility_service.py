@@ -70,6 +70,13 @@ def _parse_date(value):
         return None
 
 
+def _refuse_wrong_day(value, label, step=0):
+    """A mistyped year such as 0025 is a date, but never the right one."""
+    problem = services.check_day(value, label)[1]
+    if problem:
+        raise RecordError(problem, step)
+
+
 def nice_date(value, with_year=False):
     """'2026-10-16' -> 'Fri, 16 Oct' (or 'Fri, 16 Oct 2026')."""
     d = _parse_date(value)
@@ -245,6 +252,7 @@ def save_sanitation(user_id, record_date, phase, areas, conducted_by,
     d = _parse_date(record_date)
     if not d:
         raise RecordError("Pick the date the areas were checked.", 0)
+    _refuse_wrong_day(record_date, "the date the areas were checked")
     if d > date.today():
         raise RecordError("The date can't be in the future.", 0)
     if phase not in SANITATION_PHASES:
@@ -324,6 +332,7 @@ def mark_sanitation_done(record_id, index, date_undertaken, remarks=None, user_i
     done = _parse_date(date_undertaken)
     if not done:
         raise RecordError("Enter the date the action was undertaken.")
+    _refuse_wrong_day(date_undertaken, "the date the action was undertaken")
     if done > date.today():
         raise RecordError("The date undertaken can't be in the future.")
     if rec.get("record_date") and done.isoformat() < rec["record_date"]:
@@ -442,11 +451,14 @@ def save_pest(user_id, period, record_date, areas, monitored_by, remarks="",
             raise ValueError
     except (ValueError, AttributeError):
         raise RecordError("Pick the month being inspected.", 0)
+    if period < services.OLDEST_DAY[:7]:
+        raise RecordError("Pick the month being inspected: %s isn't a month that can be right." % period, 0)
     if period > services.this_month():
         raise RecordError("You can't record a month that hasn't started.", 0)
     d = _parse_date(record_date)
     if not d:
         raise RecordError("Enter the date of monitoring.", 0)
+    _refuse_wrong_day(record_date, "the date of monitoring")
     if d > date.today():
         raise RecordError("The date of monitoring can't be in the future.", 0)
     if d.isoformat()[:7] != period:

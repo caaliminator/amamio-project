@@ -4,10 +4,10 @@
 <div class="no-print">
   <a class="back-link" href="{{ url_for('honey.index') }}"><span class="back-ico">{{ icon('arrow-left', 16) }}</span><span class="back-text"><span class="back-pre">Back to</span> Honey Inspection</span></a>
   {% if fresh %}
-  <div class="next-action">
+  <div class="next-action" data-whats-next>
     <div class="next-action-text">
       <b>Saved. Now print the labels.</b>
-      <span>Stick one on each container. The production team was notified to check {{ containers|length }} container(s).</span>
+      <span>Stick one on each container. The Production Team Head or the Receiving Team Head then checks {{ containers|length }} container(s); the production team was notified.</span>
     </div>
     <div class="flex gap-sm wrap">
       <button class="btn btn-primary" type="button" onclick="window.print()">{{ icon('printer', 16) }} Print {{ containers|length }} label(s)</button>
@@ -29,7 +29,7 @@
     <div class="qr-code">{{ c.container_code }}</div>
     <div class="qr-name">Honey</div>
     <div class="qr-qty">{{ c.net_weight_kg|qty('kg') }}</div>
-    <div class="qr-meta">{{ c.batch_ref }} · {{ c.received_date }}<br>{{ c.supplier_name or c.source }}</div>
+    <div class="qr-meta">{{ c.batch_ref }} · {{ c.received_date }}<br>{{ c.supplier_name or c.source }}{% if c.harvest_location or c.tree_type %}<br>{{ [c.harvest_location, c.tree_type]|select|join(' · ') }}{% endif %}</div>
   </div>
   {% else %}
   <div class="card"><div class="empty"><div class="empty-title">No containers to label</div></div></div>

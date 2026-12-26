@@ -112,10 +112,12 @@
 
 <header class="topbar">
   <button class="nav-toggle" id="navToggle" type="button" aria-label="Toggle navigation">{{ icon('menu', 20) }}</button>
-  <label class="topbar-search">
+  {% if can('qr') %}
+  <form class="topbar-search" method="get" action="{{ url_for('qr.go') }}">
     {{ icon('search', 17) }}
-    <input type="text" placeholder="Search codes, orders, products…" aria-label="Search">
-  </label>
+    <input type="text" name="token" placeholder="Open a code: RB-12, HC-5, PK-9" aria-label="Open a code" required>
+  </form>
+  {% endif %}
   <div class="topbar-spacer"></div>
   <div class="topbar-actions">
     <span class="topbar-date">{{ today_label }}</span>
@@ -156,6 +158,8 @@
 </header>
 {% endif %}
 
+{# The page itself is built first, so the top can see what it already says. #}
+{% set page_body %}{% block content %}{% endblock %}{% endset %}
 <main class="main">
   <div class="{% block wrap_class %}{{ 'content-inner' if current_user else 'auth-wrap' }}{% endblock %}">
     {% if current_user %}
@@ -163,13 +167,22 @@
         {% if messages %}
           <div class="flash-area">
             {% for category, message in messages %}
-              <div class="flash flash-{{ 'error' if category == 'error' else 'success' }}">
+              <div class="flash flash-{{ category if category in ('error', 'warning') else 'success' }}">
                 {{ message }}
               </div>
             {% endfor %}
           </div>
         {% endif %}
       {% endwith %}
+      {# "What's next" (next_step.py, page_notes.py).  Left out when the page
+         shows it in its own box, marked data-whats-next. #}
+      {% if show_notes and page_next and ' data-whats-next>' not in page_body %}
+      <div class="next-strip no-print">
+        <span class="next-strip-label">What's next</span>
+        <span class="next-strip-text">{{ page_next.text }}</span>
+        {% if page_next.link %}<a class="next-strip-link" href="{{ page_next.link }}">{{ page_next.label }} {{ icon('arrow-right', 14) }}</a>{% endif %}
+      </div>
+      {% endif %}
       {% if show_notes and page_note %}
       <details class="page-note no-print" open data-note-key="{{ request.endpoint }}">
         <summary>
@@ -194,7 +207,7 @@
       {% endif %}
     {% endif %}
 
-    {% block content %}{% endblock %}
+    {{ page_body }}
   </div>
 </main>
 

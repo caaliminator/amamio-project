@@ -9,7 +9,9 @@ then allocated, kilo by kilo, to the products it went into.
 from flask import (Blueprint, abort, flash, jsonify, redirect, render_template,
                    request, url_for)
 
+import charts
 import db
+import next_step
 import services
 from security import current_user, module_required
 
@@ -22,8 +24,16 @@ SOURCES = [
 ]
 
 
-def _row(c):
-    remaining = services._to_float(c.get("remaining_kg", c.get("net_weight_kg")))
+# Passed and failed honey by origin: the same two colours in both charts.
+ORIGIN_SERIES = [("passed", "Passed"), ("failed", "Failed")]
+ORIGIN_COLORS = {"Passed": "var(--plat-lazada)", "Failed": "var(--plat-tiktok)"}
+
+
+def _row(c, reserved=None, batched=None):
+    batched = services.honey_batched() if batched is None else batched
+    used = batched.get(c["id"], 0.0)        # failed honey batches already took
+    remaining = round(services.honey_remaining(c) - used, 3)
+    available = services.honey_available(c, reserved, batched)
     return {
         "id": c["id"], "container_code": c.get("container_code"),
         "batch_ref": c.get("batch_ref"), "source": c.get("source"),
@@ -33,6 +43,9 @@ def _row(c):
         "tare_weight_kg": c.get("tare_weight_kg"),
         "received_date": c.get("received_date"),
         "harvest_date": c.get("harvest_date"),
+        "harvest_location": c.get("harvest_location") or "",
+        "tree_type": c.get("tree_type") or "",
+        "available_kg": available, "reserved_kg": round(remaining - available, 3),
         "status": c.get("status"),
         "badge": services.QC_BADGE.get(c.get("status"), "badge-muted"),
         "moisture_pct": c.get("moisture_pct"),
@@ -42,7 +55,7 @@ def _row(c):
         "allocations": [dict(a, by=services.user_name(a.get("allocated_by")),
                              at=services.fmt_dt(a.get("allocated_at")))
                         for a in (c.get("allocations") or [])],
-        "remaining_kg": remaining,
+        "remaining_kg": remaining, "batched_kg": used,
         "qc_by": services.user_name(c.get("qc_by")),
         "qc_at": services.fmt_dt(c.get("qc_at")),
         "qc_notes": c.get("qc_notes"),
@@ -63,8 +76,17 @@ def index():
     # An old ?show= link still works — it is simply ignored.
     containers = sorted(db.read("honey_containers"),
                         key=lambda x: x.get("created_at", ""), reverse=True)
-    return render_template("honey/index.html", containers=[_row(c) for c in containers],
-                           summary=services.honey_summary(),
+    reserved, batched = services.honey_reserved(), services.honey_batched()
+    origins = []
+    for field, title, what in (("harvest_location", "By harvest location", "Location"),
+                               ("tree_type", "By tree type", "Tree type")):
+        rows = services.honey_origin_report(field)
+        origins.append({"title": title, "what": what, "rows": rows, "chart": charts.paired_bars(
+            rows, "label", ORIGIN_SERIES, ORIGIN_COLORS, unit="kg")})
+    return render_template("honey/index.html",
+                           containers=[_row(c, reserved, batched) for c in containers],
+                           summary=services.honey_summary(), origins=origins,
+                           origin_colors=ORIGIN_COLORS,
                            routing=services.honey_product_totals())
 
 
@@ -73,22 +95,7 @@ def index():
 def new():
     form = request.form
     if request.method == "POST":
-        supplier_raw = (form.get("supplier_id") or "").strip()
-        try:
-            supplier_id = int(supplier_raw) if supplier_raw else None
-        except ValueError:
-            supplier_id = None
-        source = form.get("source") or "Own harvest"
-        if source == "Own harvest":
-            supplier_id = None
-        created, err = services.log_honey_containers(
-            form.get("count") or 1, form.get("net_weight_kg"),
-            current_user()["id"], supplier_id=supplier_id, source=source,
-            harvest_date=form.get("harvest_date") or "",
-            received_date=form.get("received_date") or services.today_iso(),
-            batch_ref=form.get("batch_ref") or "",
-            gross_weight_kg=form.get("gross_weight_kg"),
-            tare_weight_kg=form.get("tare_weight_kg"))
+        created, err = services.log_honey_by_hand(form, current_user()["id"])
         if created:
             flash("%d container(s) logged — print a QR label for each one."
                   % len(created), "success")
@@ -100,6 +107,7 @@ def new():
     return render_template("honey/new.html", honey_suppliers=honey_sup,
                            other_suppliers=other_sup,
                            sources=SOURCES, today=services.today_iso(),
+                           origins=services.honey_origins(),
                            form=form, start=1 if request.method == "POST" else 0)
 
 
@@ -125,9 +133,17 @@ def container(container_id):
     if not record:
         abort(404)
     row = _row(record)
+    # What the free honey could fill: every size of the product sold as honey.
+    guide = []
+    if row["status"] == "Pass" and row["available_kg"] > 0:
+        guide = services.honey_guide(row["available_kg"])
+    held = [{"id": b["id"], "batch_no": b.get("batch_no"), "kg": p.get("kg")}
+            for b in db.read("batch_records") if b.get("status") == "In Progress"
+            for p in b.get("honey") or [] if p.get("honey_container_id") == record["id"]]
     return render_template(
-        "honey/container.html", c=row, track=services.honey_track(record),
-        products=services.honey_products_for(record.get("status")),
+        "honey/container.html", page_next=next_step.honey(row, held, current_user()), c=row, track=services.honey_track(record),
+        guide=guide, held=held, goes=services.HONEY_GOES,
+        products=services.honey_products_for(record.get("status")), lost=services.HONEY_LOST,
         moisture_max=services.MOISTURE_PASS_MAX,
         qr_text=services.honey_qr_text(record))
 
@@ -145,7 +161,8 @@ def qc(container_id):
         updated, err = services.record_honey_qc(
             container_id, form.get("result") or "", form.get("moisture_pct"),
             form.get("appearance") or "", notes=form.get("qc_notes") or "",
-            user_id=current_user()["id"])
+            user_id=current_user()["id"], harvest_location=form.get("harvest_location"),
+            tree_type=form.get("tree_type"))
         if not err:
             flash("Container %s %s — %s."
                   % (updated.get("container_code"),
@@ -160,8 +177,7 @@ def qc(container_id):
         appearances=services.QC_APPEARANCE,
         fail_signs=services.QC_FAIL_APPEARANCE,
         moisture_max=services.MOISTURE_PASS_MAX,
-        pass_products=services.HONEY_PASS_PRODUCTS,
-        fail_products=services.HONEY_FAIL_PRODUCTS,
+        goes=services.HONEY_GOES, origins=services.honey_origins(),
         start=1 if request.method == "POST" else 0)
 
 
@@ -182,10 +198,10 @@ def allocate(container_id):
     if err:
         flash(err, "error")
     else:
-        flash("Recorded: %s kg of %s went to %s."
-              % (services.fmt_qty(request.form.get("kg")),
-                 record.get("container_code"), request.form.get("product")),
-              "success")
+        flash("Recorded: %s kg of %s %s."
+              % (services.fmt_qty(request.form.get("kg")), record.get("container_code"),
+                 "was lost" if request.form.get("product") == services.HONEY_LOST
+                 else "went to %s" % request.form.get("product")), "success")
     return redirect(url_for("honey.container", container_id=container_id))
 
 

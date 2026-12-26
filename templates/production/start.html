@@ -10,6 +10,22 @@
   .step-row .step-no { flex: none; width: 28px; text-align: right; font-size: .78rem; font-weight: 700; color: var(--gold-ink); }
   .step-row input { flex: 1; text-transform: uppercase; }
   .step-row .line-remove { flex: none; }
+  .mix-group { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 10px; background: var(--surface); }
+  .mix-group.is-off { opacity: .55; }
+  .mix-group-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; font-size: .84rem; color: var(--muted); margin-bottom: 6px; }
+  .mix-group-head b { color: var(--heading); }
+  .mix-pick { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+  .mix-pick label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-size: .88rem; min-width: 0; }
+  .mix-pick label input { margin-top: 3px; }
+  .mix-pick small { display: block; color: var(--muted); font-size: .77rem; overflow-wrap: anywhere; }
+  .mix-pick .big-field input, .mix-size .big-field input { font-size: 1rem; padding: 8px 10px; min-width: 0; }
+  .mix-loose { max-width: 360px; margin-top: 14px; }
+  .mix-size { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+  .mix-size:first-child { border-top: 0; }
+  .mix-size label { font-weight: 600; color: var(--heading); font-size: .9rem; }
+  .mix-size small { display: block; font-weight: 400; color: var(--muted); font-size: .8rem; margin-top: 2px; }
+  @media (max-width: 480px) { .mix-pick { grid-template-columns: minmax(0, 1fr) 118px; } .mix-size { grid-template-columns: minmax(0, 1fr) 132px; } }
+  .is-locked { pointer-events: none; opacity: .75; }
   .short-note { margin-top: 12px; padding: 11px 14px; border-radius: var(--radius-xs); font-size: .84rem;
     background: var(--danger-bg); color: var(--danger-ink); border: 1px solid rgba(236, 125, 108, .3); border-left: 3px solid var(--danger); }
 </style>
@@ -18,8 +34,8 @@
 <form method="post" class="wizard" id="startForm" data-wizard data-wizard-start="{{ start }}"
       data-submit-label="Start the batch" data-cancel="{{ url_for('production.index') }}">
 
-  <section class="wz-step" data-title="Which product are you making?"
-           data-hint="Pick the finished product and size, as listed on the Daily Production Report.">
+  <section class="wz-step" id="productStep" data-title="Which product are you making?"
+           data-hint="Pick the finished product, as listed on the Daily Production Report. One batch can fill several of its sizes: that is the next step.">
     <div class="wz-body">
       <div class="form-row">
         <label class="form-label" for="product_id">Product <span class="req">*</span></label>
@@ -37,18 +53,60 @@
     </div>
   </section>
 
-  <section class="wz-step" data-title="Batch size and dates"
-           data-hint="How many units this batch should make, and when. The expiry date follows the production date (12 months) — change it if this product keeps shorter.">
-    <div class="wz-body">
-      <div class="form-row">
-        <label class="form-label" for="batch_size">Batch size <span class="req">*</span></label>
-        <div class="big-field">
-          <input type="number" id="batch_size" name="batch_size" min="1" step="1" required inputmode="numeric"
-                 value="{{ form.batch_size or '' }}" placeholder="e.g. 24">
-          <span class="unit" id="sizeUnit">units</span>
+  {# The honey and the sizes on one page: either can be filled in first, and
+     the guide under the sizes follows both. #}
+  <section class="wz-step" id="mixStep" data-title="What goes in, what comes out"
+           data-hint="Fill in what you know first. The guide shows what is possible; you decide what to make.">
+    <div class="wz-body hq-body">
+      <div class="hq-section" id="honeySection" hidden>
+        <div class="hq-head"><span class="hq-num"></span>
+          <div><div class="hq-title">Which honey?</div>
+            <div class="hq-sub">Passed containers with the same moisture reading can be mixed. Tick the containers and enter the kilos from each.</div></div>
         </div>
-        <div class="form-hint">This is also the theoretical yield.</div>
+        <div class="chip-choices mb-sm" id="honeyKinds" role="radiogroup" aria-label="Kind of honey" hidden>
+          <label class="chip-choice"><input type="radio" name="honey_kind" value="passed" {{ 'checked' if form.honey_kind != 'processing' }}><span>Passed honey</span></label>
+          <label class="chip-choice"><input type="radio" name="honey_kind" value="processing" {{ 'checked' if form.honey_kind == 'processing' }}><span>Honey for processing (failed its check)</span></label>
+        </div>
+        <div id="honeyPassed">
+          <div id="honeyGroups"></div>
+          <div class="form-row mix-loose" id="looseRow">
+            <label class="form-label" for="honey_unrecorded">Containers not recorded</label>
+            <div class="big-field">
+              <input type="number" id="honey_unrecorded" name="honey_unrecorded" min="0" step="0.001" inputmode="decimal"
+                     value="{{ form.honey_unrecorded or '' }}" placeholder="0">
+              <span class="unit">kg</span>
+            </div>
+            <div class="form-hint" id="looseHint"></div>
+          </div>
+          <div class="tally" id="honeyTally" aria-live="polite"></div>
+          <button type="button" class="btn btn-ghost btn-sm mt-sm" id="honeyFill" hidden>Take what the sizes below need</button>
+        </div>
+        <p class="form-hint" id="honeyProcessing" hidden></p>
       </div>
+
+      <div class="hq-section">
+        <div class="hq-head"><span class="hq-num"></span>
+          <div><div class="hq-title">How many of each size?</div>
+            <div class="hq-sub">Leave a size blank if this batch doesn't fill it. These are also the theoretical yields.</div></div>
+        </div>
+        <div class="form-row" id="haveRow" hidden>
+          <label class="form-label" for="have" id="haveLabel">How much do you have?</label>
+          <div class="big-field">
+            <input type="number" id="have" min="0" step="0.001" inputmode="decimal" data-review-skip>
+            <span class="unit" id="haveUnit">kg</span>
+          </div>
+          <div class="form-hint">Only for the guide. Blank = everything in stock.</div>
+        </div>
+        <div class="mix-sizes" id="sizeRows"></div>
+        <div class="tally" id="mixTally" aria-live="polite" hidden></div>
+        <p class="form-hint">The guide scales the recipe. The person in charge decides what to make, and what was really made is recorded at the end.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="wz-step" id="datesStep" data-title="Dates and batch number"
+           data-hint="The expiry date follows the production date (12 months) — change it if this product keeps shorter.">
+    <div class="wz-body">
       <div class="form-grid cols-2">
         <div class="form-row">
           <label class="form-label" for="production_date">Production date <span class="req">*</span></label>
@@ -71,7 +129,7 @@
   </section>
 
   <section class="wz-step" id="dispStep" data-title="Dispensing and weighing"
-           data-hint="Filled in from the recipe for this batch size. Change the weights if needed, and copy each ingredient's batch / lot no. and expiry from its label.">
+           data-hint="Filled in from the recipe of each size, added up. You can change every line for this batch: the amounts, and the packaging (the recipe only suggests one). The batch / lot no. and expiry start with the batch to use first; change them to what the label says.">
     <div class="line-cards" id="dispLines"></div>
     <button type="button" class="add-line mt-sm" id="addDisp">{{ icon('plus', 15) }} Add an ingredient</button>
     <div class="short-note" id="shortNote" style="display:none"></div>
@@ -116,10 +174,12 @@
       <div class="form-row">
         <label class="form-label">Theoretical weight / volume <span class="req">*</span></label>
         <input type="number" name="d_qty" step="0.001" min="0.001" required inputmode="decimal">
+        <div class="form-hint" data-qty-hint hidden></div>
       </div>
       <div class="form-row">
         <label class="form-label">Unit</label>
         <input type="text" name="d_unit" maxlength="20" placeholder="kg">
+        <div class="form-hint" data-unit-hint hidden>The unit this item is counted in.</div>
       </div>
       <div class="form-row">
         <label class="form-label">Batch / lot no.</label>
@@ -139,10 +199,15 @@
   var DATA = {{ data|tojson }};
   var initialLines = {{ lines|tojson if lines is not none else 'null' }};
   var initialSteps = {{ steps|tojson if steps is not none else 'null' }};
-  function esc(v) { var d = document.createElement("div"); d.textContent = v == null ? "" : String(v); return d.innerHTML; }
+  var esc = window.IMS.esc;       // also safe inside value="…"
   var form = document.getElementById("startForm");
   var product = document.getElementById("product_id");
-  var size = document.getElementById("batch_size");
+  var FORM = {{ form|tojson }};
+  var H = DATA.honey;
+  var mixStep = document.getElementById("mixStep");
+  var honeySection = document.getElementById("honeySection"), honeyGroups = document.getElementById("honeyGroups");
+  var loose = document.getElementById("honey_unrecorded"), have = document.getElementById("have");
+  var sizeRows = document.getElementById("sizeRows");
   var prodDate = document.getElementById("production_date");
   var expiry = document.getElementById("expiry_date");
   var lines = document.getElementById("dispLines");
@@ -156,14 +221,221 @@
 
   function fmt(n) { return String(Math.round(n * 1000) / 1000); }
   function prod() { return DATA.products[product.value] || null; }
-
-  // Product unit next to the batch size.
-  function syncUnit() {
-    var p = prod();
-    document.getElementById("sizeUnit").textContent = p ? p.unit : "units";
+  // Whole pieces are rounded up: nobody dispenses 2.7 lemons.
+  function dispense(n, unit) {
+    return /^(pc|pcs|pieces?)$/i.test(unit) ? Math.ceil(Math.round(n * 1000) / 1000 - 1e-9) : n;
   }
-  product.addEventListener("change", syncUnit);
-  syncUnit();
+
+  function num(el) { var v = el ? parseFloat(el.value) : NaN; return isNaN(v) ? 0 : v; }
+  function round3(n) { return Math.round(n * 1000) / 1000; }
+  function bom(pid) { return DATA.boms[pid] || []; }
+
+  // ---- What goes in, what comes out ----
+  // Every size of the chosen product; the chosen one is always there.
+  function sizeIds() {
+    var p = prod();
+    if (!p) return [];
+    var ids = (DATA.sizes[p.family] || []).map(String);
+    return ids.indexOf(product.value) === -1 ? ids.concat(product.value) : ids;
+  }
+  function planned() {
+    return sizeIds().map(function (id) { return { id: id, qty: num(sizeRows.querySelector('[name="out_qty_' + id + '"]')) }; })
+                    .filter(function (o) { return o.qty > 0; });
+  }
+  function takesHoney() {
+    var p = prod();
+    return !!p && H.raw && (p.honey || sizeIds().some(function (id) {
+      return bom(id).some(function (b) { return b.material_id === H.raw; });
+    }));
+  }
+  function kind() {
+    if (!takesHoney()) return "";
+    var r = form.querySelector("[name=honey_kind]:checked");
+    return r && r.value === "processing" && prod().processing && H.processing ? "processing" : "passed";
+  }
+  function picks() {
+    return Array.prototype.map.call(honeyGroups.querySelectorAll("[data-pick]"), function (row) {
+      var on = row.querySelector("[type=checkbox]").checked, el = row.querySelector("[type=number]");
+      return { row: row, id: row.getAttribute("data-pick"), on: on, el: el, kg: on ? num(el) : 0,
+               max: parseFloat(el.max), group: row.getAttribute("data-group") };
+    });
+  }
+  function pickedKg() {
+    return round3(picks().reduce(function (s, p) { return s + p.kg; }, 0) + num(loose));
+  }
+  // The ingredient the guide counts with: the honey, or the first one that
+  // is not packaging and whose amount the recipe knows.
+  function mainMaterial() {
+    if (takesHoney()) return H.raw;
+    var found = null;
+    sizeIds().some(function (id) {
+      return bom(id).some(function (b) {
+        var m = DATA.materials[String(b.material_id)];
+        if (m && !m.packaging && !b.ask && b.qty_per_unit) { found = b.material_id; return true; }
+        return false;
+      });
+    });
+    return found;
+  }
+  function each(pid, mid) {
+    var line = bom(pid).filter(function (b) { return b.material_id === mid && !b.ask; })[0];
+    return line && line.qty_per_unit ? line.qty_per_unit : 0;
+  }
+  function needed(mid) {
+    return planned().reduce(function (s, o) { return s + o.qty * each(o.id, mid); }, 0);
+  }
+  // Honey is spoken of in litres, with the kilos beside it.
+  function said(qty, mid) {
+    if (mid === H.raw) return fmt(Math.round(qty / H.kg_per_liter * 100) / 100) + " L (" + fmt(round3(qty)) + " kg)";
+    var m = DATA.materials[String(mid)];
+    return fmt(round3(qty)) + " " + (m ? m.unit : "");
+  }
+
+  function buildHoney() {
+    var html = "";
+    H.groups.forEach(function (g, i) {
+      html += '<div class="mix-group" data-mix-group="' + i + '"><div class="mix-group-head"><b>' + g.reading.toFixed(1) +
+        "% moisture</b><span>" + fmt(g.kg) + " kg free in " + g.containers.length + " container" +
+        (g.containers.length === 1 ? "" : "s") + "</span></div>";
+      g.containers.forEach(function (c) {
+        var saved = FORM["container_kg_" + c.id] || "";
+        html += '<div class="mix-pick" data-pick="' + c.id + '" data-group="' + i + '"><label><input type="checkbox"' +
+          (parseFloat(saved) > 0 ? " checked" : "") + "><span>" + esc(c.code) + "<small>" +
+          esc([fmt(c.kg) + " kg free", c.from, c.tree].filter(Boolean).join(" · ")) + "</small></span></label>" +
+          '<div class="big-field"><input type="number" name="container_kg_' + c.id + '" min="0" step="0.001" max="' + c.kg +
+          '" inputmode="decimal" aria-label="Kilos from ' + esc(c.code) + '" value="' + esc(saved) + '"><span class="unit">kg</span></div></div>';
+      });
+      html += "</div>";
+    });
+    honeyGroups.innerHTML = html || '<p class="form-hint">No passed container has free honey.</p>';
+    loose.max = H.unrecorded;
+    document.getElementById("looseHint").textContent = H.unrecorded > 0
+      ? "Up to " + fmt(H.unrecorded) + " kg of the honey in stock is not in a logged container."
+      : "All the honey in stock is in logged containers.";
+    loose.readOnly = !(H.unrecorded > 0);
+  }
+  function buildSizes() {
+    sizeRows.innerHTML = sizeIds().map(function (id) {
+      var p = DATA.products[id], name = "out_qty_" + id;
+      return '<div class="mix-size"><label for="' + name + '">' + esc(p.size) + '<small data-guide="' + id + '"></small></label>' +
+        '<div class="big-field"><input type="number" id="' + name + '" name="' + name + '" min="0" step="1" inputmode="numeric" placeholder="0" value="' +
+        esc(FORM[name] || "") + '"><span class="unit">' + esc(p.unit) + "</span></div></div>";
+    }).join("");
+  }
+
+  function syncMix() {
+    var k = kind(), mid = mainMaterial();
+    honeySection.hidden = !k;
+    document.getElementById("honeyKinds").hidden = !(k && prod().processing && H.processing);
+    document.getElementById("honeyPassed").hidden = k !== "passed";
+    var proc = document.getElementById("honeyProcessing"), procStock = DATA.materials[String(H.processing)];
+    proc.hidden = k !== "processing";
+    if (k === "processing") proc.textContent = "Taken from the honey for processing: " + fmt(procStock ? procStock.stock : 0) +
+      " kg in stock. Batches take it from this total, so don't record it on the failed containers too.";
+    // One moisture reading only: ticking a container closes the other groups.
+    var all = picks(), open = all.filter(function (p) { return p.on; }).map(function (p) { return p.group; })[0];
+    all.forEach(function (p) {
+      p.row.querySelector("[type=checkbox]").disabled = k !== "passed" || (open !== undefined && p.group !== open && !p.on);
+      p.el.disabled = k !== "passed" || !p.on;
+    });
+    honeyGroups.querySelectorAll("[data-mix-group]").forEach(function (g) {
+      g.classList.toggle("is-off", open !== undefined && g.getAttribute("data-mix-group") !== open);
+    });
+    loose.disabled = k !== "passed";
+
+    var need = mid ? needed(mid) : 0, amount, stock = 0;
+    var usePicked = k === "passed";
+    document.getElementById("haveRow").hidden = usePicked || !mid;
+    if (mid && !usePicked) {
+      var m = k === "processing" ? procStock : DATA.materials[String(mid)];
+      stock = m ? m.stock : 0;
+      document.getElementById("haveLabel").textContent = "How much " + (m ? m.name : "") + " will you use?";
+      document.getElementById("haveUnit").textContent = m ? m.unit : "";
+      have.placeholder = fmt(stock);
+    }
+    amount = usePicked ? pickedKg() : (num(have) || stock);
+    if (usePicked) {
+      var t = document.getElementById("honeyTally");
+      t.innerHTML = "<span>Honey for this batch</span><b>" + (amount > 0 ? said(amount, H.raw) : "None chosen yet") + "</b>" +
+        (need > 0 ? "<span>The sizes below take " + said(need, H.raw) + "</span>" : "");
+      document.getElementById("honeyFill").hidden = !(need > 0) || Math.abs(need - amount) < 0.0005;
+    }
+    sizeRows.querySelectorAll("[data-guide]").forEach(function (el) {
+      var per = mid ? each(el.getAttribute("data-guide"), mid) : 0;
+      if (!per) { el.textContent = "No guide: the recipe has no amount for this size."; return; }
+      if (!(amount > 0)) { el.textContent = usePicked ? "Choose the honey to see how many it can fill." : ""; return; }
+      var n = Math.floor(amount / per + 1e-4);
+      el.textContent = "Guide: up to " + fmt(n) + ", with " + said(Math.max(0, amount - n * per), mid) + " left";
+    });
+    var mix = document.getElementById("mixTally");
+    mix.hidden = !(need > 0 && amount > 0);
+    if (!mix.hidden) {
+      var left = amount - need, over = left < -0.0005;
+      mix.className = "tally" + (over ? " is-off" : Math.abs(left) < 0.0005 ? " is-even" : "");
+      mix.innerHTML = "<span>These sizes use <b>" + said(need, mid) + "</b> of " + said(amount, mid) + "</span><b>" +
+        (over ? said(-left, mid) + " more than you have. You can still go on."
+              : Math.abs(left) < 0.0005 ? "Nothing left" : said(left, mid) + " left") + "</b>";
+    }
+  }
+  // Fill the ticked containers in turn (or the best group), then the rest.
+  function fillHoney() {
+    var need = round3(needed(H.raw)), all = picks(), on = all.filter(function (p) { return p.on; });
+    if (!on.length && H.groups.length) {
+      var best = 0;
+      H.groups.forEach(function (g, i) {
+        if (H.groups[best].kg < need && g.kg > H.groups[best].kg) best = i;
+      });
+      on = all.filter(function (p) { return p.group === String(best); });
+    }
+    on.forEach(function (p) {
+      var kg = Math.min(need, p.max);
+      p.row.querySelector("[type=checkbox]").checked = kg > 0;
+      p.el.value = kg > 0 ? round3(kg) : "";
+      need = round3(need - kg);
+    });
+    var rest = Math.min(Math.max(0, need), H.unrecorded);
+    loose.value = rest > 0 ? round3(rest) : "";
+    syncMix();
+  }
+  document.getElementById("honeyFill").addEventListener("click", fillHoney);
+  honeyGroups.addEventListener("change", function (e) {
+    if (e.target.type !== "checkbox") return;
+    var p = picks().filter(function (x) { return x.row.contains(e.target); })[0];
+    if (p.on && !p.kg) {
+      // Ticked: what is still needed, else all of it.
+      var rest = round3(needed(H.raw) - pickedKg());
+      p.el.value = rest > 0 ? Math.min(rest, p.max) : p.max;
+    } else if (!p.on) p.el.value = "";
+    syncMix();
+  });
+  mixStep.addEventListener("input", syncMix);
+  mixStep.addEventListener("change", syncMix);
+  var mixFor = null;
+  function openMix() {
+    if (mixFor !== product.value) { buildSizes(); mixFor = product.value; }
+    syncMix();
+  }
+  product.addEventListener("change", openMix);
+  mixStep.addEventListener("wz:enter", openMix);
+  mixStep.addEventListener("wz:validate", function (e) {
+    var message = !planned().length ? "Enter how many pieces of at least one size." :
+      kind() === "passed" && !(pickedKg() > 0) ? "Tick the honey containers this batch uses, or enter the kilos not recorded in containers." : "";
+    if (message) { e.preventDefault(); e.detail.message = message; }
+  });
+  mixStep.reviewHtml = function () {
+    var out = planned().map(function (o) {
+      return "<dt>" + esc(DATA.products[o.id].name) + "</dt><dd>" + esc(o.qty) + " " + esc(DATA.products[o.id].unit) + "</dd>";
+    });
+    if (kind() === "passed") {
+      picks().forEach(function (p) {
+        if (p.kg > 0) out.push("<dt>Honey from " + esc(p.row.querySelector("span").firstChild.textContent) + "</dt><dd>" + fmt(p.kg) + " kg</dd>");
+      });
+      if (num(loose) > 0) out.push("<dt>Honey, containers not recorded</dt><dd>" + fmt(num(loose)) + " kg</dd>");
+    } else if (kind()) out.push("<dt>Honey</dt><dd>Honey for processing</dd>");
+    return out.join("");
+  };
+  buildHoney();
+  openMix();
 
   // Expiry follows the production date (+12 months) until edited by hand.
   expiry.addEventListener("input", function () { expiryTouched = true; });
@@ -188,29 +460,147 @@
     node.querySelector("[name=d_unit]").value = v.unit || "";
     node.querySelector("[name=d_lot_no]").value = v.lot_no || "";
     node.querySelector("[name=d_expiry]").value = v.expiry_date || "";
+    var hint = node.querySelector("[data-qty-hint]");
+    hint.textContent = v.hint || "";
+    hint.hidden = !v.hint;
     lines.appendChild(node);
+    syncUnit(node);
     return node;
+  }
+  // Something from stock is weighed in the unit it is counted in.
+  function syncUnit(card) {
+    var m = DATA.materials[card.querySelector("[name=d_material_id]").value], unit = card.querySelector("[name=d_unit]");
+    if (m) unit.value = m.unit;
+    unit.readOnly = !!m;
+    card.querySelector("[data-unit-hint]").hidden = !m;
+  }
+  // ---- Batch numbers: the one to use first, then the next (FEFO) ----
+  function lotsOf(id) { return String(id) === String(H.raw) ? [] : (DATA.materials[id] || {}).lots || []; }
+  function lotKey(no) { return (no || "").trim().toUpperCase(); }
+  // What other lines already take of a batch.
+  function lotTaken(id, no, except) {
+    var sum = 0;
+    lines.querySelectorAll("[data-line]").forEach(function (c) {
+      if (c === except || c.querySelector("[name=d_material_id]").value !== String(id)) return;
+      if (lotKey(c.querySelector("[name=d_lot_no]").value) === lotKey(no)) sum += num(c.querySelector("[name=d_qty]"));
+    });
+    return sum;
+  }
+  function splitOverLots(id, qty) {
+    var out = [], left = qty;
+    lotsOf(id).some(function (lot) {
+      var take = round3(Math.min(left, lot.free - lotTaken(id, lot.no, null)));
+      if (take > 0) { out.push({ lot: lot, qty: take }); left = round3(left - take); }
+      return left <= 0;
+    });
+    if (left > 0) out.push({ lot: null, qty: left });
+    return out;
+  }
+  // A line that takes more than its batch has: the rest goes on a new line.
+  function spillOver(card) {
+    var id = card.querySelector("[name=d_material_id]").value, lot = card.querySelector("[name=d_lot_no]");
+    var qty = card.querySelector("[name=d_qty]"), known = lotsOf(id).filter(function (l) { return lotKey(l.no) === lotKey(lot.value); })[0];
+    if (!known || qty.readOnly) return;
+    var free = round3(known.free - lotTaken(id, known.no, card)), over = round3(num(qty) - free);
+    if (!(over > 0) || !(free > 0)) return;
+    var m = DATA.materials[id], after = card;
+    qty.value = free;
+    splitOverLots(id, over).forEach(function (part) {
+      var next = addLine({ material_id: id, ingredient: m.name, unit: m.unit, theoretical_qty: part.qty,
+                           lot_no: part.lot ? part.lot.no : "", expiry_date: part.lot ? part.lot.expiry : "",
+                           hint: part.lot ? "The rest, from the next batch." : "No batch number covers this part." });
+      after.parentNode.insertBefore(next, after.nextSibling);
+      after = next;
+    });
+    renumber();
   }
   function renumber() {
     var all = lines.querySelectorAll("[data-line]");
     all.forEach(function (c, i) {
       c.querySelector(".line-card-num").textContent = "Ingredient " + (i + 1);
-      c.querySelector("[data-remove-line]").style.visibility = all.length > 1 ? "" : "hidden";
+      c.querySelector("[data-remove-line]").style.visibility = all.length > 1 && !c.hasAttribute("data-honey-line") ? "" : "hidden";
+    });
+    // All the Raw Honey is on the line of step 2: no second line can pick it.
+    var own = lines.querySelector("[data-honey-line]");
+    all.forEach(function (c) {
+      var honey = c.querySelector('[name=d_material_id] option[value="' + H.raw + '"]');
+      if (honey && c !== own) honey.disabled = !!own && !honey.selected;
     });
     checkStock();
   }
   function buildLines() {
     lines.innerHTML = "";
-    var bom = DATA.boms[product.value] || [];
-    var n = parseFloat(size.value) || 0;
-    bom.forEach(function (b) {
-      var m = DATA.materials[String(b.material_id)];
-      if (!m) return;
-      addLine({ material_id: b.material_id, ingredient: m.name, unit: m.unit,
-                theoretical_qty: b.qty_per_unit * n });
+    // Each size's recipe x its own quantity, added up per material.
+    var rows = {}, order = [];
+    planned().forEach(function (o) {
+      bom(o.id).forEach(function (b) {
+        var r = rows[b.material_id];
+        if (!r) { r = rows[b.material_id] = { id: b.material_id, qty: 0, ask: false, why: [] }; order.push(r); }
+        r.qty = r.qty === null || b.qty_per_unit === null ? null : r.qty + b.qty_per_unit * o.qty;
+        r.ask = r.ask || b.ask;
+        if (b.source && r.why.indexOf(b.source) === -1) r.why.push(b.source);
+      });
     });
-    if (!bom.length) addLine({});
+    order.forEach(function (r) {
+      var id = r.id === H.raw && kind() === "processing" ? H.processing : r.id;
+      var m = DATA.materials[String(id)];
+      if (!m) return;
+      var qty = r.qty === null ? null : dispense(r.qty, m.unit), hint = r.why.join("; ");
+      if (r.ask) hint = (qty ? "Enter the amount, about " + fmt(qty) + " " + m.unit : "Enter the amount") +
+        " — " + hint + ".";
+      var parts = r.ask || !(qty > 0) ? [{ lot: lotsOf(id)[0] || null, qty: r.ask ? null : qty }] : splitOverLots(id, qty);
+      parts.forEach(function (part, n) {
+        addLine({ material_id: id, ingredient: m.name, unit: m.unit, theoretical_qty: part.qty,
+                  lot_no: part.lot ? part.lot.no : "", expiry_date: part.lot ? part.lot.expiry : "",
+                  hint: n ? (part.lot ? "The rest, from the next batch." : "No batch number covers this part.") : hint });
+      });
+    });
+    if (!lines.querySelector("[data-line]")) addLine({});
+  }
+  // The Raw Honey line is what was chosen under "Which honey?".
+  function syncHoneyLine() {
+    var own = kind() === "passed", kg = own ? pickedKg() : 0, found = null;
+    lines.querySelectorAll("[data-line]").forEach(function (c) {
+      var isHoney = own && c.querySelector("[name=d_material_id]").value === String(H.raw);
+      if (isHoney && !found) found = c;
+    });
+    if (own && kg > 0 && !found) {
+      var m = DATA.materials[String(H.raw)];
+      found = addLine({ material_id: H.raw, ingredient: m.name, unit: m.unit });
+      lines.insertBefore(found, lines.firstChild);
+      // A blank line was only there to be filled in.
+      lines.querySelectorAll("[data-line]").forEach(function (c) {
+        if (c !== found && !c.querySelector("[name=d_ingredient]").value && !c.querySelector("[name=d_qty]").value) c.remove();
+      });
+    }
+    if (found) {
+      var codes = picks().filter(function (p) { return p.kg > 0; }).map(function (p) { return p.row.querySelector("span").firstChild.textContent; });
+      var lot = found.querySelector("[name=d_lot_no]");
+      if (!lot.value || lot.value === lot.getAttribute("data-auto")) { lot.value = codes.join(", ").slice(0, 60); lot.setAttribute("data-auto", lot.value); }
+      found.querySelector("[name=d_qty]").value = kg > 0 ? round3(kg) : "";
+      found.querySelector("[name=d_qty]").readOnly = true;
+      found.querySelector("[name=d_unit]").readOnly = true;
+      var sel = found.querySelector("[name=d_material_id]");
+      // Only its own choice can be picked, by mouse or by keyboard.
+      Array.prototype.forEach.call(sel.options, function (o) { o.disabled = o.value !== String(H.raw); });
+      sel.classList.add("is-locked"); sel.tabIndex = -1;
+      sel.setAttribute("aria-readonly", "true");
+      found.setAttribute("data-honey-line", "");
+      var hint = found.querySelector("[data-qty-hint]");
+      hint.textContent = "The honey chosen in step 2. Go back there to change it.";
+      hint.hidden = false;
+    }
     renumber();
+  }
+  // Leftover powder is made here and can't be received.
+  function shortAdvice(short) {
+    function names(source) {
+      return short.filter(function (m) { return m.source === source; }).map(function (m) { return m.name; }).join(" and ");
+    }
+    return (names("bought") ? " Before it is finished, receive more " + names("bought") + ", or enter what was really used." : "") +
+      (names("leftover") ? " " + names("leftover") + " can't be bought: record it as leftover powder on the batch it came from, " +
+        "or put powder that is already on the shelf in the stock on the Materials page." : "") +
+      (names("failed honey") ? " More " + names("failed honey") + " is added when another container fails its check." : "");
   }
   // How much of each stocked material all lines need, against what is on hand.
   function checkStock() {
@@ -227,25 +617,43 @@
       if (!m) { box.textContent = "Not taken from stock."; box.classList.remove("is-short"); return; }
       var isShort = need[id] > m.stock + 1e-9;
       box.classList.toggle("is-short", isShort);
-      box.textContent = isShort
+      // The batch named on the line: expired, too small, or not known here.
+      var no = c.querySelector("[name=d_lot_no]").value, exp = c.querySelector("[name=d_expiry]").value;
+      var lot = lotsOf(id).filter(function (l) { return lotKey(l.no) === lotKey(no); })[0], note = "";
+      if (no && id !== String(H.raw)) {
+        note = lot ? " · Batch " + lot.no + ": " + fmt(lot.free) + " " + m.unit + " free" : " · Batch " + no + " is not one of the batches with stock left";
+        if (lot && num(c.querySelector("[name=d_qty]")) + lotTaken(id, no, c) > lot.free + 0.0005) note += ", less than this line takes";
+      }
+      if (exp && prodDate.value && exp < prodDate.value) { note += " · Expired on " + exp; box.classList.add("is-short"); }
+      box.textContent = (isShort
         ? "Short: this batch needs " + fmt(need[id]) + " " + m.unit + ", only " + fmt(m.stock) + " " + m.unit + " on hand."
-        : "On hand: " + fmt(m.stock) + " " + m.unit;
-      if (isShort && short.indexOf(m.name) === -1) short.push(m.name);
+        : "On hand: " + fmt(m.stock) + " " + m.unit) + note;
+      if (isShort && short.indexOf(m) === -1) short.push(m);
     });
     shortNote.style.display = short.length ? "" : "none";
     shortNote.textContent = short.length
-      ? "Not enough " + short.join(", ") + " in stock. You can start the batch, but it cannot be finished until more is received."
-      : "";
+      ? "Not enough " + short.map(function (m) { return m.name; }).join(", ") + " in stock. You can start the batch." + shortAdvice(short) : "";
   }
   lines.addEventListener("change", function (e) {
     if (e.target.name === "d_material_id") {
       var card = e.target.closest("[data-line]");
       var m = DATA.materials[e.target.value];
+      card.querySelector("[data-qty-hint]").hidden = true;
       if (m) {
         card.querySelector("[name=d_ingredient]").value = m.name;
-        card.querySelector("[name=d_unit]").value = m.unit;
+        var first = lotsOf(e.target.value).filter(function (l) { return l.free > lotTaken(e.target.value, l.no, card); })[0];
+        card.querySelector("[name=d_lot_no]").value = first ? first.no : "";
+        card.querySelector("[name=d_expiry]").value = first ? first.expiry : "";
       }
+      syncUnit(card);
+      spillOver(card);
     }
+    if (e.target.name === "d_lot_no") {
+      var line = e.target.closest("[data-line]"), id = line.querySelector("[name=d_material_id]").value;
+      var picked = lotsOf(id).filter(function (l) { return lotKey(l.no) === lotKey(e.target.value); })[0];
+      if (picked) line.querySelector("[name=d_expiry]").value = picked.expiry;
+    }
+    if (e.target.name === "d_qty") spillOver(e.target.closest("[data-line]"));
     checkStock();
   });
   lines.addEventListener("input", checkStock);
@@ -298,10 +706,15 @@
     renumberSteps();
   });
 
-  // Rebuild the pre-filled lines / steps only when product or size changed.
+  function mixKey() {
+    return [product.value, kind()].concat(planned().map(function (o) { return o.id + "x" + o.qty; })).join("|");
+  }
+  // Rebuild the pre-filled lines / steps only when the sizes or the kind of
+  // honey changed.
   dispStep.addEventListener("wz:enter", function () {
-    var key = product.value + "|" + size.value;
+    var key = mixKey();
     if (key !== linesKey) { buildLines(); linesKey = key; }
+    syncHoneyLine();
   });
   procStep.addEventListener("wz:enter", function () {
     if (product.value !== stepsKey) {
@@ -314,7 +727,8 @@
     initialLines.forEach(addLine);
     if (!initialLines.length) addLine({});
     renumber();
-    linesKey = product.value + "|" + size.value;
+    linesKey = mixKey();
+    syncHoneyLine();
   }
   if (initialSteps) {
     buildSteps(initialSteps.filter(function (s) { return s.trim(); }));

@@ -64,7 +64,7 @@
 
 <div class="grid grid-2 mt">
   <div class="card">
-    <div class="card-title">Inventory movement (totals)</div>
+    <div class="card-title">Inventory movements (number of entries)</div>
     <div class="chart">{{ charts.movements | safe }}</div>
   </div>
   <div class="card">
@@ -80,7 +80,7 @@
 
 <div class="grid grid-2 mt">
   <div class="card">
-    <div class="card-title">Material stock <span class="muted" style="font-weight:400">— by stock level</span></div>
+    <div class="card-title">Materials closest to their reorder level <span class="muted" style="font-weight:400">— stock as % of that level</span></div>
     <div class="chart">{{ charts.materials | safe }}</div>
     <div class="chart-legend">
       <span><i class="dot" style="background:var(--danger)"></i> At/below reorder</span>

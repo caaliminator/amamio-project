@@ -58,7 +58,7 @@
           <label class="form-label" for="usable_qty">Usable <span class="req">*</span></label>
           <div class="big-field">
             <input type="number" id="usable_qty" name="usable_qty" step="0.001" min="0" required inputmode="decimal"
-                   value="{{ form.usable_qty or ('%g'|format(box.declared_qty|float)) }}">
+                   value="{{ form.usable_qty or ('%.10g'|format(box.declared_qty|float)) }}">
             <span class="unit">{{ box.unit }}</span>
           </div>
           <div class="form-hint">Good to use in production.</div>
@@ -82,7 +82,7 @@
           <div class="form-hint">{{ 'Bruised, crushed, broken, leaking…' if lane_key == 'raw' else 'Cracked, chipped, broken, leaking…' }}</div>
         </div>
       </div>
-      <div data-tally data-no-over data-total="{{ '%g'|format(box.declared_qty|float) }}" data-unit="{{ box.unit }}"
+      <div data-tally data-no-over data-total="{{ '%.10g'|format(box.declared_qty|float) }}" data-unit="{{ box.unit }}"
            data-fields="usable_qty,unusable_qty,damaged_qty" class="tally"></div>
     </div>
   </section>

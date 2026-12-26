@@ -18,11 +18,14 @@ from datetime import datetime, timedelta, timezone
 from werkzeug.security import generate_password_hash
 
 import db
+import packing_service as packing
+import prices_service
 import purchasing_service as pur
 import seed_catalog as cat
 import seed_suppliers
 import services
 import supplier_service
+import upgrades
 from security import ROLE_LABELS, ROLES
 
 WEEKS = 12
@@ -94,10 +97,32 @@ def _days_ago(n):
     return (datetime.now(timezone.utc) - timedelta(days=n)).date().isoformat()
 
 
-def seed_if_empty():
-    if db.read("users"):
-        return
+_UNFINISHED = "seeding"        # a marker file: the demo data is half made
 
+
+def seed_if_empty():
+    """Make the demo data in a new, empty data folder.  A folder that has
+    records but no users file has lost it: it is never filled in over them."""
+    marker = os.path.join(db.DATA_DIR, _UNFINISHED)
+    files = [db._path(name) for name in db.COLLECTIONS if os.path.exists(db._path(name))]
+    if os.path.exists(marker):
+        # The first start was stopped half way: nobody has worked in it yet.
+        for path in files:
+            os.remove(path)
+    elif db.read("users"):
+        return
+    elif files:
+        raise db.DataError(
+            "There are no users in %s, though it holds other records. Nothing was changed. "
+            "Put users.json back from a backup, or start with an empty data folder." % db.DATA_DIR)
+    os.makedirs(db.DATA_DIR, exist_ok=True)
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write("The demo data is being made. This file is removed when it is done.\n")
+    _seed_all()
+    os.remove(marker)
+
+
+def _seed_all():
     _seed_roles()
     users = _seed_users()
     seed_employees()
@@ -111,12 +136,15 @@ def seed_if_empty():
     _seed_history(users, materials, products)
     _seed_receiving(users, suppliers, materials)
     _seed_honey(users, suppliers, materials)
-    _seed_packing(users, products)
+    _seed_packing(users, products, materials)
     _seed_live_docs(users, products, materials)
     _seed_platform_sales(users)
     _seed_module_demos(users)
     _reconcile_opening_balances()
     _seed_ai_snapshots()
+    prices_service.begin()
+    # Seeded in its final state: there is nothing to upgrade.
+    upgrades.mark_current()
 
 
 def _reconcile_opening_balances():
@@ -126,7 +154,9 @@ def _reconcile_opening_balances():
     movements; walking the ledger backwards from today's stock could then
     dip below zero (a report would show a negative balance).  Where it
     would, an opening balance is booked before the first movement and the
-    stock raised by the same amount, so every running balance is >= 0."""
+    stock raised by the lowest balance, so every running balance is >= 0.
+    The entry is everything the later movements don't explain: the balance
+    before it is zero."""
     txns = db.read("inventory_transactions")
     by_item = {}
     for t in txns:
@@ -144,9 +174,11 @@ def _reconcile_opening_balances():
             continue
         deficit = round(-lowest, 3)
         first = datetime.fromisoformat(rows[0]["timestamp"]) - timedelta(minutes=1)
-        openings.append(_txn_dict(item_type, item_id, deficit, "adjusted",
-                                  _iso(first), None))
-        openings[-1]["reference_id"] = "opening balance"
+        opening = round(current + deficit - sum(float(t["change_qty"]) for t in rows), 3)
+        if opening:
+            openings.append(_txn_dict(item_type, item_id, opening, "adjusted",
+                                      _iso(first), None))
+            openings[-1]["reference_id"] = "opening balance"
         table = "raw_materials" if item_type == "material" else "products"
         db.update(table, item_id, {"stock_qty": round(current + deficit, 3)})
     db.insert_many("inventory_transactions", openings)
@@ -270,6 +302,7 @@ def _seed_materials(suppliers):
                                  "office": "Office"}[category],
             "created_at": now,
         })
+    rows += upgrades.byproduct_rows()
     return {m["name"]: m for m in db.insert_many("raw_materials", rows)}
 
 
@@ -279,6 +312,8 @@ def _seed_products():
     for group, family, sizes in cat.PRODUCTS:
         for variant, unit, sku, price in sizes:
             order += 1
+            recipe = cat.RECIPES.get(sku) or {}
+            size_qty, size_unit = upgrades.product_size(sku, variant)
             rows.append({
                 "name": ("%s %s" % (family, variant)).strip(),
                 "sku": sku, "product_group": group, "family": family,
@@ -286,17 +321,21 @@ def _seed_products():
                 "reorder_level": 0, "price": price,
                 "location": "Finished Products Area", "category": "finished",
                 "sort_order": order, "created_at": now,
+                "active": sku not in cat.ARCHIVED_SKUS,
+                "size_qty": size_qty, "size_unit": size_unit,
+                "recipe_yield": recipe.get("yield"),
+                "recipe_note": recipe.get("note", ""),
             })
     products = {p["name"]: p for p in db.insert_many("products", rows)}
     # Opening stock for the lines the demo history and packing use.
     opening = {
         "Pure Honey 250 mL": (60, 24), "Pure Honey 500 mL": (36, 12),
-        "Pure Honey 1 Liter": (24, 10), "RFH with Comb 250 mL": (30, 12),
+        "Pure Honey 1 Liter": (24, 10),
         "Honey Lemon Ginger Concentrate 300 mL": (96, 40),
         "Honey Calamansi Concentrate 300 mL": (40, 20),
-        "Honey Infused Turmeric Ginger 300 mL": (48, 20),
-        "Honey Infused Ginger 300 mL": (52, 20),
-        "Pure Tableya 200 g": (45, 20), "Cacao Powder 100 g": (38, 15),
+        "Honey Infused Turmeric Ginger 200 mL": (48, 20),
+        "Honey Infused Ginger 200 mL": (52, 20),
+        "Pure Tableya 200 g": (45, 20), "Cacao Nibs 100 g": (38, 15),
         "Robusta Coffee 125 g": (40, 15), "Moringa Powder 100 g": (25, 10),
         "Banana Chips 100 g": (30, 12),
     }
@@ -320,52 +359,23 @@ def _seed_assets():
 
 
 def _seed_bom(materials, products):
-    """The recipes the production team checks before every run."""
-    def line(product, material, qpu, note=""):
-        db.insert("bill_of_materials", {
-            "product_id": products[product]["id"],
-            "material_id": materials[material]["id"],
-            "qty_per_unit": qpu, "notes": note,
-        })
-
-    line("Pure Honey 250 mL", "Raw Honey", 0.35)
-    line("Pure Honey 250 mL", "Hexagonal Jar 250 mL", 1)
-    line("Pure Honey 250 mL", "63 mm Seal (250 mL)", 1)
-    line("Pure Honey 500 mL", "Raw Honey", 0.7)
-    line("Pure Honey 500 mL", "Hexagonal Jar 500 mL", 1)
-    line("Pure Honey 500 mL", "70 mm Seal (500 mL)", 1)
-    line("Pure Honey 1 Liter", "Raw Honey", 1.4)
-    line("Pure Honey 1 Liter", "Round Bottle 1 Liter", 1)
-    line("RFH with Comb 250 mL", "Raw Honey", 0.3)
-    line("RFH with Comb 250 mL", "Honey Comb", 0.05)
-    line("RFH with Comb 250 mL", "Hexagonal Jar 250 mL", 1)
-
-    hlgc = "Honey Lemon Ginger Concentrate 300 mL"
-    line(hlgc, "Raw Honey", 0.18)
-    line(hlgc, "Lemon", 3, "By piece — counted, not weighed")
-    line(hlgc, "Ginger", 0.08, "By weight")
-    line(hlgc, "Square Bottle 300 mL", 1)
-    line("Honey Calamansi Concentrate 300 mL", "Raw Honey", 0.18)
-    line("Honey Calamansi Concentrate 300 mL", "Calamansi", 0.1)
-    line("Honey Calamansi Concentrate 300 mL", "Square Bottle 300 mL", 1)
-    line("Honey Infused Turmeric Ginger 300 mL", "Raw Honey", 0.2)
-    line("Honey Infused Turmeric Ginger 300 mL", "Turmeric", 0.05)
-    line("Honey Infused Turmeric Ginger 300 mL", "Ginger", 0.05)
-    line("Honey Infused Turmeric Ginger 300 mL", "Square Bottle 300 mL", 1)
-    line("Honey Infused Ginger 300 mL", "Raw Honey", 0.2)
-    line("Honey Infused Ginger 300 mL", "Ginger", 0.09)
-    line("Honey Infused Ginger 300 mL", "Square Bottle 300 mL", 1)
-
-    line("Pure Tableya 200 g", "Cacao Beans", 0.25)
-    line("Pure Tableya 200 g", "Cookie Pouch 5.5x8.5 cm", 1)
-    line("Cacao Powder 100 g", "Cacao Beans", 0.15)
-    line("Cacao Powder 100 g", "Cacao Powder Pouch (black) 15x22 cm", 1)
-    line("Robusta Coffee 125 g", "Robusta Coffee", 0.15)
-    line("Robusta Coffee 125 g", "Matte Kraft Pouch (brown) 17x24 cm", 1)
-    line("Moringa Powder 100 g", "Moringa", 0.6, "Fresh leaves — dried and ground")
-    line("Moringa Powder 100 g", "Matte Kraft Pouch (white) 13x21 cm", 1)
-    line("Banana Chips 100 g", "Banana Chips", 0.1)
-    line("Banana Chips 100 g", "Banana Chips Jar 440 mL", 1)
+    """The client's measured recipes (seed_catalog.RECIPES).  Archived
+    products keep the recipe they had, for the cost of what was sold."""
+    ids = {name.lower(): m["id"] for name, m in materials.items()}
+    lines = []
+    for product in products.values():
+        recipe = cat.RECIPES.get(product["sku"])
+        if recipe:
+            rows, missing = upgrades.recipe_lines(product["id"], recipe, ids)
+            if missing:
+                raise ValueError("seed_catalog: no material named %s" % ", ".join(missing))
+            lines += rows
+        else:
+            lines += [{"product_id": product["id"], "material_id": ids[name.lower()],
+                       "qty_per_unit": qty, "batch_qty": None, "batch_unit": "",
+                       "ask": False, "notes": ""}
+                      for name, qty in upgrades.OLD_RECIPES.get(product["sku"], {}).items()]
+    db.insert_many("bill_of_materials", services.store_line_figures(lines))
 
 
 def _txn_dict(item_type, item_id, change, txn_type, ts, user_id):
@@ -380,9 +390,12 @@ def _txn_dict(item_type, item_id, change, txn_type, ts, user_id):
 HISTORY_PRODUCTS = [
     "Pure Honey 250 mL", "Pure Honey 1 Liter",
     "Honey Lemon Ginger Concentrate 300 mL",
-    "Honey Infused Turmeric Ginger 300 mL", "Honey Infused Ginger 300 mL",
-    "Pure Tableya 200 g", "Robusta Coffee 125 g", "Cacao Powder 100 g",
+    "Honey Infused Turmeric Ginger 200 mL", "Honey Infused Ginger 200 mL",
+    "Pure Tableya 200 g", "Robusta Coffee 125 g", "Cacao Nibs 100 g",
 ]
+# What a box of lemon held in the demo history, before the first delivery
+# that receiving counted.
+HISTORY_PACK = {"Lemon": 120}
 
 
 def _seed_history(users, materials, products):
@@ -391,9 +404,14 @@ def _seed_history(users, materials, products):
     packing_uid = users["sales_marketing_admin"]["id"]     # stock release requests
     prod_uid = users["production_head"]["id"]
 
-    boms = db.read("bill_of_materials")
     prod_list = [products[name] for name in HISTORY_PRODUCTS]
-    raw = [m for m in materials.values() if m.get("category") == "raw"]
+    facts = services.RecipeFacts()
+    for name, qty in HISTORY_PACK.items():
+        facts.set_pack(materials[name]["id"], {
+            "qty": qty, "unit": materials[name]["unit"], "ref": TAG})
+    # What the demo buys: not the powders made here, nor what has no price yet.
+    raw = [m for m in materials.values()
+           if m.get("category") == "raw" and services.material_unit_cost(m)]
     statuses = ["Fulfilled", "Fulfilled", "Approved", "Fulfilled",
                 "Pending Approval", "Rejected"]
 
@@ -431,11 +449,10 @@ def _seed_history(users, materials, products):
             })
             txns.append(_txn_dict("product", pid, produced, "produced",
                                   run_ts, prod_uid))
-            for line in boms:
-                if line["product_id"] == pid:
-                    used = line["qty_per_unit"] * produced
-                    txns.append(_txn_dict("material", line["material_id"],
-                                          -used, "consumed", run_ts, prod_uid))
+            for r in services.requirements_for(pid, produced, facts):
+                txns.append(_txn_dict("material", r["material_id"],
+                                      -round(r["required"], 3), "consumed",
+                                      run_ts, prod_uid))
 
         if w % 2 == 0:
             mat = rng.choice(raw)
@@ -532,25 +549,29 @@ def _seed_honey(users, suppliers, materials):
     apiary = suppliers["1"]["id"]            # VIGILIO ESCLITO (honey)
     honey_material = materials["Raw Honey"]["id"]
 
+    # Demo origins, one per container below.
+    origins = [("Bukidnon", "Coffee blossom"), ("Quezon", "Coconut"), ("Bukidnon", "Coffee blossom"),
+               ("Bulacan", "Mixed / unknown"), ("Quezon", "Coconut")]
+
     # (net kg, result, moisture, appearance, note, [(product, kg), ...])
     checked = [
         (28.5, "Pass", 17.4, "Clear", "Within spec.",
-         [("Pure Honey", 20.0), ("RFH (Raw Forest Honey) with Comb", 8.5)]),
+         [("Pure Honey", 28.5)]),
         (31.0, "Pass", 18.9, "Clear", "Within spec.", [("Pure Honey", 12.0)]),
         (26.2, "Pass", 19.6, "Crystallized",
          "Crystallized but within moisture spec — warmed before bottling.", []),
         (24.8, "Failed", 22.7, "Fermented / off-smell",
          "Above the 20% moisture limit and showing fermentation.",
-         [("Honey Vinegar", 14.8), ("Honey Lemon Ginger Concentrate", 10.0)]),
+         [("Honey Calamansi Concentrate", 14.8), ("Honey Lemon Ginger Concentrate", 10.0)]),
         (29.4, "Failed", 21.2, "With sediment",
          "Sediment and high moisture — diverted to infused products.",
          [("Honey Infused Ginger", 9.0)]),
     ]
-    for net, result, moisture, appearance, note, uses in checked:
+    for (net, result, moisture, appearance, note, uses), (place, tree) in zip(checked, origins):
         created, _ = services.log_honey_containers(
             1, net, recv, supplier_id=apiary, source="Supplier delivery",
             harvest_date=_days_ago(21), received_date=_days_ago(10),
-            material_id=honey_material)
+            harvest_location=place, tree_type=tree, material_id=honey_material)
         container = created[0]
         services.record_honey_qc(container["id"], result, moisture, appearance,
                                  notes=note, user_id=qa)
@@ -564,54 +585,97 @@ def _seed_honey(users, suppliers, materials):
         received_date=_days_ago(1), material_id=honey_material)
 
 
-def _seed_packing(users, products):
-    """Runs on every channel: disbursed, with the courier, and waiting."""
-    head = users["packing_head"]["id"]
-    joy = users["packer1"]["id"]
-    mark = users["packer2"]["id"]
-    p = {name: prod["id"] for name, prod in products.items()}
-    hlgc = p["Honey Lemon Ginger Concentrate 300 mL"]
-    rfh = p["RFH with Comb 250 mL"]
-    ph = p["Pure Honey 250 mL"]
-    hitg = p["Honey Infused Turmeric Ginger 300 mL"]
-    hig = p["Honey Infused Ginger 300 mL"]
-    tab = p["Pure Tableya 200 g"]
+def _done(result):
+    """The record of a seeding step, which must not be refused."""
+    record, err = result
+    if err:
+        raise ValueError("seed: %s" % err)
+    return record
 
-    # channel, date, ref, packer, lines, outcome, courier, tracking, received by
+
+def _seed_packing(users, products, materials):
+    """Teams, what they asked Production for (released, partly released and
+    still waiting), and runs: disbursed, with the courier, and waiting."""
+    packing.default_teams()
+    users = {name: db.get("users", u["id"]) for name, u in users.items()}
+    head, prod = users["packing_head"], users["production_head"]
+    joy, mark = users["packer1"], users["packer2"]
+    p = {name: prod_["id"] for name, prod_ in products.items()}
+    m = {name: mat["id"] for name, mat in materials.items()}
+    hlgc = p["Honey Lemon Ginger Concentrate 300 mL"]
+    nibs = p["Cacao Nibs 100 g"]
+    ph = p["Pure Honey 250 mL"]
+    hitg = p["Honey Infused Turmeric Ginger 200 mL"]
+    hig = p["Honey Infused Ginger 200 mL"]
+    tab = p["Pure Tableya 200 g"]
+    box, tape, wrap = m["Small Box"], m["Packaging Tape"], m["Bubble Wrap"]
+
+    # channel, who asks, requested / needed (days ago), order references,
+    # products (ordered, asked for, reason), materials, what is released
+    # (None: all of it; {}: nothing yet; else {line: quantity}), remark
+    asked = {}
+    for channel, who, on, needed, refs, wanted, extras, given, remark in [
+        ("Shopee", joy, 3, 1, "SHP-2610107KMYDDCQ and the morning batch",
+         [(hlgc, 12, 14, "Extra for damage while packing"), (ph, 10, 10, ""), (hig, 2, 2, "")],
+         [(box, 20), (tape, 2)], None, ""),
+        ("Lazada", head, 3, 2, "LZD-1119715849296256",
+         [(nibs, 8, 8, ""), (hitg, 4, 6, "Extra for damage while packing")], [], None, ""),
+        ("VIP", head, 2, 1, "Metro Grocers, monthly order",
+         [(ph, 10, 10, ""), (hlgc, 10, 10, "")], [], None, ""),
+        ("TikTok", mark, 2, 1, "TTS-7694272255744952065 and 4 more",
+         [(hlgc, 9, 9, ""), (hig, 5, 5, ""), (ph, 8, 8, "")], [(box, 10)],
+         {1: 9, 2: 5, 3: 3, 4: 10}, "Honey 250 mL: the rest comes with the next batch."),
+        ("Walk-in", head, 0, 0, "Store counter", [(tab, 3, 3, "")], [], None, ""),
+        ("Lazada", head, 0, -2, "LZD orders of today, 6 parcels",
+         [(nibs, 6, 6, ""), (tab, 4, 4, "")], [(wrap, 1), (tape, 1)], {}, ""),
+    ]:
+        lines = ([{"item_type": "product", "item_id": i, "ordered_qty": o, "requested_qty": q,
+                   "reason": why} for i, o, q, why in wanted]
+                 + [{"item_type": "material", "item_id": i, "requested_qty": q} for i, q in extras])
+        req = _done(packing.create_request(who, channel, lines, _days_ago(needed), refs,
+                                           on_date=_days_ago(on)))
+        if given is None:
+            given = {l["id"]: l["requested_qty"] for l in req["items"]}
+        if given:
+            _done(packing.release(req["id"], given, prod, note=remark))
+        asked.setdefault(channel, req["id"])
+
+    # channel, date, ref, packer, helpers, lines, materials, outcome,
+    # courier, tracking, received by
     plan = [
-        ("Shopee", _days_ago(2), "SHP-2610107KMYDDCQ", joy,
-         [(hlgc, 12, 0), (ph, 6, 0)], "courier", "SPX Express (Shopee)",
+        ("Shopee", _days_ago(2), "SHP-2610107KMYDDCQ", joy, [],
+         [(hlgc, 12, 0), (ph, 6, 0)], [(box, 6), (tape, 1)], "courier", "SPX Express (Shopee)",
          "PH269036210686A", "SPX rider — Ben"),
-        ("Lazada", _days_ago(2), "LZD-1119715849296256", mark,
-         [(rfh, 8, 0), (hitg, 4, 1)], "courier", "J&T Express",
+        ("Lazada", _days_ago(2), "LZD-1119715849296256", head, [],
+         [(nibs, 8, 0), (hitg, 4, 1)], [], "courier", "J&T Express",
          "820165158961", "J&T rider — Al"),
-        ("VIP", _days_ago(1), "VIP-Metro Grocers", joy,
-         [(ph, 10, 0), (hlgc, 10, 0)], "disbursed", "", "",
+        ("VIP", _days_ago(1), "VIP-Metro Grocers", head, [],
+         [(ph, 10, 0), (hlgc, 10, 0)], [], "disbursed", "", "",
          "Liza Tan (Metro Grocers)"),
-        ("TikTok", _days_ago(1), "TTS-7694272255744952065", mark,
-         [(hlgc, 9, 0), (hig, 5, 0)], "packed", "", "", ""),
-        ("Walk-in", services.today_iso(), "WI-0032", joy,
-         [(tab, 3, 0)], "disbursed", "", "", "Walk-in buyer"),
-        ("Shopee", services.today_iso(), "SHP-batch-AM", head,
-         [(ph, 4, 0), (hig, 2, 0)], "packed", "", "", ""),
+        ("TikTok", _days_ago(1), "TTS-7694272255744952065", mark, [],
+         [(hlgc, 9, 0), (hig, 5, 0)], [(box, 5)], "packed", "", "", ""),
+        ("Walk-in", services.today_iso(), "WI-0032", head, [],
+         [(tab, 3, 0)], [], "disbursed", "", "", "Walk-in buyer"),
+        ("Shopee", services.today_iso(), "SHP-batch-AM", head, [joy],
+         [(ph, 4, 0), (hig, 2, 0)], [(box, 3)], "packed", "", "", ""),
     ]
-    for channel, when, ref, packer, lines, outcome, courier, tracking, who in plan:
-        run, err = services.pack_now(
-            channel, packer,
+    for (channel, when, ref, packer, helpers, lines, used, outcome, courier, tracking,
+         who) in plan:
+        run = _done(packing.pack_now(
+            channel, packer["id"],
             [{"product_id": pid, "qty": qty, "damaged_qty": dmg,
-              "notes": "Cracked lid" if dmg else ""}
-             for pid, qty, dmg in lines],
-            head, pack_date=when, order_ref=ref)
-        if err or not run:
-            continue
+              "notes": "Cracked lid" if dmg else ""} for pid, qty, dmg in lines],
+            packer["id"], pack_date=when, order_ref=ref, assistants=[h["id"] for h in helpers],
+            materials=[{"material_id": i, "qty": q} for i, q in used],
+            packing_request_id=asked[channel]))
         if outcome == "courier":
-            services.dispatch_packing_run(
-                run["id"], services.DISPATCH_COURIER, who, user_id=packer,
-                courier=courier, tracking_no=tracking, parcel_count=len(lines))
+            _done(services.dispatch_packing_run(
+                run["id"], services.DISPATCH_COURIER, who, user_id=packer["id"],
+                courier=courier, tracking_no=tracking, parcel_count=len(lines)))
         elif outcome == "disbursed":
-            services.dispatch_packing_run(
-                run["id"], services.DISPATCH_DISBURSED, who, user_id=packer,
-                parcel_count=1)
+            _done(services.dispatch_packing_run(
+                run["id"], services.DISPATCH_DISBURSED, who, user_id=packer["id"],
+                parcel_count=1))
 
 
 def _seed_live_docs(users, products, materials):
@@ -622,10 +686,10 @@ def _seed_live_docs(users, products, materials):
         qty=120,
         item_lines=[
             {"material_id": materials["Lemon"]["id"], "requested_qty": 360,
-             "note": "By piece — 3 per bottle"},
+             "note": "By piece — three boxes of about 120"},
             {"material_id": materials["Ginger"]["id"], "requested_qty": 10,
              "note": "By weight"},
-            {"material_id": materials["Raw Honey"]["id"], "requested_qty": 22,
+            {"material_id": materials["Raw Honey"]["id"], "requested_qty": 27,
              "note": "Pass-grade honey only"},
         ],
         reason="Out of stock",

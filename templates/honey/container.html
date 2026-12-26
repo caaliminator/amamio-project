@@ -21,8 +21,8 @@
 </div>
 
 {% if c.status == 'Pending QC' %}
-  <div class="next-action">
-    <div class="next-action-text"><b>Next: check moisture &amp; appearance</b><span>The result decides where this honey goes.</span></div>
+  <div class="next-action" data-whats-next>
+    <div class="next-action-text"><b>Next: check moisture &amp; appearance</b><span>{{ page_next.text }} PASS: {{ goes.Pass }}. FAILED: {{ goes.Failed }}.</span></div>
     <a class="btn btn-primary" href="{{ url_for('honey.qc', container_id=c.id) }}">Check this container</a>
   </div>
 {% else %}
@@ -30,17 +30,44 @@
     <div class="figure"><div class="figure-label">Moisture</div><div class="figure-value">{{ c.moisture_pct }}<small>%</small></div></div>
     <div class="figure"><div class="figure-label">Appearance</div><div class="figure-value" style="font-size:1rem">{{ c.appearance }}</div></div>
     <div class="figure {{ 'is-good' if c.status == 'Pass' else 'is-bad' }}"><div class="figure-label">Routed to</div><div class="figure-value" style="font-size:1rem">{{ c.disposition }}</div></div>
-    <div class="figure"><div class="figure-label">Not yet used</div><div class="figure-value">{{ c.remaining_kg|qty }}<small>kg</small></div></div>
+    <div class="figure"><div class="figure-label">Not yet used</div><div class="figure-value">{{ c.remaining_kg|qty }}<small>kg{% if c.reserved_kg %}, {{ c.reserved_kg|qty }} reserved{% endif %}</small></div></div>
   </div>
 
-  {% if c.remaining_kg > 0 %}
-  {# Where the honey goes: a card per product, then how much. #}
+  {% if c.batched_kg %}
+  <div class="po-loaded mb" style="margin-top:0">
+    <span class="po-loaded-ico">{{ icon('production', 18) }}</span>
+    <div><b>{{ c.batched_kg|qty('kg') }} already used by batches</b><span>Batches take honey for processing from its total stock. What they used is counted off the containers received first.</span></div>
+  </div>
+  {% endif %}
+
+  {% if held %}
+  <div class="po-loaded mb" style="margin-top:0">
+    <span class="po-loaded-ico">{{ icon('production', 18) }}</span>
+    <div><b>Reserved for a batch in progress</b><span>{% for h in held %}{% if can('production') %}<a href="{{ url_for('production.batch', batch_id=h.id) }}">{{ h.batch_no }}</a>{% else %}{{ h.batch_no }}{% endif %}: {{ h.kg|qty('kg') }}{{ ', ' if not loop.last }}{% endfor %}. It is written off when the batch is finished, and freed if it is cancelled.</span></div>
+  </div>
+  {% endif %}
+
+  {% if guide %}
+  <section class="card mb">
+    <div class="card-title">What this honey can fill</div>
+    <p class="muted small mb-sm">The {{ c.available_kg|qty('kg') }} still free, used for one size only. This is a guide: the person in charge decides what to make.</p>
+    <div class="table-wrap"><table class="table" data-no-filter>
+      <thead><tr><th>Size</th><th class="num">Pieces</th><th class="num">Honey left</th></tr></thead>
+      <tbody>{% for g in guide %}<tr><td>{{ g.product.name }}</td><td class="num">{{ g.pieces|qty }}</td><td class="num">{{ g.left_l|qty('L') }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% if can('production') %}<a class="btn btn-ghost btn-sm mt" href="{{ url_for('production.start', container=c.id) }}">{{ icon('production', 14) }} Start a batch with this honey</a>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if c.available_kg > 0 %}
+  {# Where the honey goes: a card per product, then how much.  A batch
+     that picks this container writes its own line when it is finished. #}
   <form method="post" action="{{ url_for('honey.allocate', container_id=c.id) }}" class="card mb bx-card">
     <div class="bx-head">
       <span class="bx-ico">{{ icon('production', 18) }}</span>
       <div>
         <h2 class="bx-title">Send honey to a product</h2>
-        <div class="bx-sub">{{ 'PASSED' if c.status == 'Pass' else 'FAILED' }} honey can go to the products below — <b>{{ c.remaining_kg|qty('kg') }}</b> left in this container.</div>
+        <div class="bx-sub">{% if c.status == 'Pass' %}For honey used outside a batch that names this container.{% else %}For honey used outside a batch. Batches take honey for processing from its total stock, counted off the containers received first.{% endif %} It leaves the stock too. <b>{{ c.available_kg|qty('kg') }}</b> free.</div>
       </div>
     </div>
     <div class="choice-grid cols-3 bx-moves">
@@ -51,18 +78,23 @@
           <span class="choice-title">{{ p }}</span></span>
       </label>
       {% endfor %}
+      <label class="choice">
+        <input type="radio" name="product" value="{{ lost }}" required>
+        <span class="choice-card"><span class="choice-icon">{{ icon('alert', 20) }}</span>
+          <span class="choice-title">{{ lost }}</span></span>
+      </label>
     </div>
     <div class="hy-amount">
       <div class="form-row">
         <label class="form-label" for="kg">How much was used?</label>
         <div class="big-field">
-          <input type="number" id="kg" name="kg" step="0.01" min="0.01" max="{{ c.remaining_kg }}" required value="{{ '%g'|format(c.remaining_kg) }}" inputmode="decimal">
+          <input type="number" id="kg" name="kg" step="0.001" min="0.001" max="{{ c.available_kg }}" required value="{{ '%.10g'|format(c.available_kg) }}" inputmode="decimal">
           <span class="unit">kg</span>
         </div>
       </div>
       <div class="hy-quick" role="group" aria-label="Quick amounts">
-        <button type="button" class="btn btn-ghost btn-sm" data-kg="{{ '%g'|format(c.remaining_kg) }}">All ({{ c.remaining_kg|qty('kg') }})</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-kg="{{ '%g'|format((c.remaining_kg / 2)|round(2)) }}">Half</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-kg="{{ '%.10g'|format(c.available_kg) }}">All ({{ c.available_kg|qty('kg') }})</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-kg="{{ '%.10g'|format((c.available_kg / 2)|round(3)) }}">Half</button>
       </div>
     </div>
     <div class="flex bx-actions">
@@ -78,8 +110,8 @@
                  ['Product', 'When', 'By', 'Amount'],
                  'minmax(220px, 2.2fr) minmax(140px, 1fr) minmax(120px, 1fr) minmax(100px, auto)', tabbed=false) %}
     {% for al in c.allocations %}
-      {% call ct_row('used', date=al.allocated_at, search=al.product ~ ' ' ~ (al.by or '')) %}
-        {{ ct_lead('production', al.product) }}
+      {% call ct_row('used', date=al.allocated_at|localday, search=al.product ~ ' ' ~ (al.by or '')) %}
+        {% if al.batch_no %}{% call ct_lead('production', al.product) %}Batch {% if can('production') and al.batch_record_id %}<a href="{{ url_for('production.batch', batch_id=al.batch_record_id) }}">{{ al.batch_no }}</a>{% else %}{{ al.batch_no }}{% endif %}{% endcall %}{% else %}{{ ct_lead('production', al.product) }}{% endif %}
         <div role="cell" class="prt-date">{{ al.at }}</div>
         <div role="cell" class="prt-date">{{ al.by or '—' }}</div>
         <div role="cell" class="prt-num prt-cell-end">{{ al.kg|qty('kg') }}</div>
@@ -100,6 +132,8 @@
         <div class="bx-fact"><dt>Batch</dt><dd class="bx-mono">{{ c.batch_ref or '—' }}</dd></div>
         <div class="bx-fact"><dt>Received</dt><dd>{{ c.received_date|longdate if c.received_date else '—' }}</dd></div>
         <div class="bx-fact"><dt>Harvested</dt><dd>{{ c.harvest_date|longdate if c.harvest_date else '—' }}</dd></div>
+        <div class="bx-fact"><dt>Harvest location</dt><dd>{{ c.harvest_location or '—' }}</dd></div>
+        <div class="bx-fact"><dt>Tree type</dt><dd>{{ c.tree_type or '—' }}</dd></div>
         <div class="bx-fact"><dt>Net weight</dt><dd>{{ c.net_weight_kg|qty('kg') }}</dd></div>
         {% if c.gross_weight_kg %}<div class="bx-fact"><dt>Gross / tare</dt><dd>{{ c.gross_weight_kg|qty('kg') }} <span class="bx-note">/ {{ c.tare_weight_kg|qty('kg') }}</span></dd></div>{% endif %}
         {% if c.po_no %}

@@ -8,25 +8,32 @@
 </div>
 
 {% call doc('Batch Manufacturing Record', no=rec.batch_no, status=rec.disposition or rec.status,
-            meta=[('Product', rec.product_name), ('Production date', rec.production_date|longdate),
-                  ('Batch size', rec.batch_size|qty(rec.unit)), ('Expiry date', rec.expiry_date|longdate)]) %}
+            meta=[('Product', rec.title), ('Production date', rec.production_date|longdate),
+                  ('Batch size', rec.planned_text), ('Expiry date', rec.expiry_date|longdate)]) %}
   <dl class="doc-fields" style="--cols:2">
     <div><dt>Start date &amp; time</dt><dd>{{ fmt_local(rec.start_at) or '—' }}</dd></div>
     <div><dt>End date &amp; time</dt><dd>{{ fmt_local(rec.end_at) or '—' }}</dd></div>
   </dl>
 
+  {% set used = rec.status == 'Completed' and rec.dispensing and rec.dispensing[0].actual_qty is defined and rec.dispensing[0].actual_qty is not none %}
   {{ doc_h('Dispensing and weighing') }}
   <table class="doc-table">
-    <thead><tr><th>Ingredient</th><th>Batch No.</th><th>Expiration</th><th class="num">Theoretical weight / volume</th><th>Conducted by</th><th>Checked by</th></tr></thead>
+    <thead><tr><th>Ingredient</th><th>Batch No.</th><th>Expiration</th><th class="num">Theoretical weight / volume</th>{% if used %}<th class="num">Actual used</th>{% endif %}<th>Conducted by</th><th>Checked by</th></tr></thead>
     <tbody>
       {% for l in rec.dispensing or [] %}
       <tr><td class="doc-item">{{ l.ingredient }}</td><td>{{ l.lot_no or '' }}</td><td class="nowrap">{{ l.expiry_date|longdate }}</td>
-        <td class="num">{{ l.theoretical_qty|qty(l.unit) }}</td><td>{{ l.conducted_by or '' }}</td><td>{{ l.checked_by or '' }}</td></tr>
+        <td class="num">{{ l.theoretical_qty|qty(l.unit) }}</td>{% if used %}<td class="num">{{ l.actual_qty|qty(l.unit) }}</td>{% endif %}<td>{{ l.conducted_by or '' }}</td><td>{{ l.checked_by or '' }}</td></tr>
       {% else %}
       <tr><td colspan="6" class="empty">No ingredients dispensed yet.</td></tr>
       {% endfor %}
     </tbody>
   </table>
+
+  {% if rec.containers or rec.honey_unrecorded_kg %}
+  {% set done = rec.status == 'Completed' %}
+  {% set loose = rec.honey_unrecorded_used_kg if done else rec.honey_unrecorded_kg %}
+  <p class="doc-note">Honey from: {% for p in rec.containers %}{{ p.code }} {{ (p.used_kg if done else p.kg)|qty('kg') }}{% if p.moisture_pct is not none %} ({{ p.moisture_pct }}% moisture){% endif %}{{ ', ' if not loop.last or loose }}{% endfor %}{% if loose %}{{ loose|qty('kg') }} with containers not recorded{% endif %}.</p>
+  {% endif %}
 
   {{ doc_h('Procedure') }}
   <table class="doc-table">
@@ -42,8 +49,8 @@
   <table class="doc-table">
     <thead><tr><th style="width:28%"></th><th>Result</th><th>Conducted by</th><th>Checked by</th></tr></thead>
     <tbody>
-      <tr><td class="doc-item">Theoretical yield</td><td>{{ rec.theoretical_yield|qty(rec.unit) }}</td><td>{{ rec.yield_conducted_by or '' }}</td><td>{{ rec.yield_checked_by or '' }}</td></tr>
-      <tr><td class="doc-item">Actual yield</td><td>{{ rec.actual_yield|qty(rec.unit) if rec.actual_yield is not none else '' }}</td><td>{{ rec.yield_conducted_by or '' }}</td><td>{{ rec.yield_checked_by or '' }}</td></tr>
+      <tr><td class="doc-item">Theoretical yield</td><td>{{ rec.planned_text }}</td><td>{{ rec.yield_conducted_by or '' }}</td><td>{{ rec.yield_checked_by or '' }}</td></tr>
+      <tr><td class="doc-item">Actual yield</td><td>{{ rec.made_text }}</td><td>{{ rec.yield_conducted_by or '' }}</td><td>{{ rec.yield_checked_by or '' }}</td></tr>
       <tr><td class="doc-item">Expiration date</td><td>{{ rec.expiry_date|longdate }}</td><td>{{ rec.yield_conducted_by or '' }}</td><td>{{ rec.yield_checked_by or '' }}</td></tr>
       <tr><td class="doc-item">Test date</td><td>{{ rec.test_date|longdate }}</td><td>{{ rec.test_conducted_by or '' }}</td><td>{{ rec.test_checked_by or '' }}</td></tr>
       <tr><td class="doc-item">Test result date</td><td>{{ rec.test_result_date|longdate }}</td><td>{{ rec.test_conducted_by or '' }}</td><td>{{ rec.test_checked_by or '' }}</td></tr>

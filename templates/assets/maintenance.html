@@ -48,7 +48,7 @@
       <div class="form-grid cols-2">
         <div class="form-row">
           <label class="form-label" for="performed_on">Date <span class="req">*</span></label>
-          <input type="date" id="performed_on" name="performed_on" required max="{{ today }}" value="{{ form.performed_on or today }}">
+          <input type="date" id="performed_on" name="performed_on" required data-today="{{ today }}" value="{{ form.performed_on or today }}">
         </div>
         <div class="form-row">
           <label class="form-label" for="performed_time">Time</label>
@@ -87,6 +87,8 @@
         <div class="form-row">
           <label class="form-label" for="cost">Cost (₱)</label>
           <input type="number" id="cost" name="cost" min="0" step="0.01" value="{{ form.cost or '' }}" placeholder="0.00">
+          <label class="check-row mt-sm"><input type="checkbox" name="parts_on_po" value="1" data-review-label="Parts already on a PO" {{ 'checked' if form.parts_on_po == '1' }}>
+            <span>The parts are already on a purchase order. The expenses report then counts the PO, not this cost.</span></label>
         </div>
         <div class="form-row">
           <label class="form-label" for="downtime_hours">Downtime (hours)</label>
@@ -119,6 +121,14 @@
     next.value = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   });
   var steps = form.querySelectorAll(".wz-step");
+  // Planned work has a date to come; work that is done or started has not.
+  steps[2].addEventListener("wz:validate", function (e) {
+    var s = form.querySelector("[name=status]:checked");
+    if (s && (s.value === "Completed" || s.value === "In Progress") && done.value > done.getAttribute("data-today")) {
+      e.preventDefault();
+      e.detail.message = "That date is in the future. For planned work choose Scheduled.";
+    }
+  });
   steps[3].addEventListener("wz:validate", function (e) {
     if (next.value && done.value && next.value < done.value) {
       e.preventDefault();

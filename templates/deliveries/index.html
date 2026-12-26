@@ -10,7 +10,7 @@
     <table class="table">
       <thead>
         <tr>
-          <th>#</th><th>Order</th><th>Customer</th><th>Driver / courier</th>
+          <th>#</th><th>Order</th><th>Customer</th><th class="wrap">Deliver to</th><th>Driver / courier</th>
           <th>Scheduled</th><th>Status</th><th>Customer confirmed</th>
           <th class="text-right">Actions</th>
         </tr>
@@ -21,6 +21,7 @@
           <td>{{ d.id }}</td>
           <td>{% if can('orders') %}<a href="{{ url_for('orders.detail', id=d.sales_order_id) }}">#{{ d.sales_order_id }}</a>{% else %}#{{ d.sales_order_id }}{% endif %}</td>
           <td>{{ d.customer_name }}</td>
+          <td class="wrap">{{ d.address or '—' }}{% if d.notes %}<span class="cell-sub">{{ d.notes }}</span>{% endif %}</td>
           <td>{{ d.driver or '—' }}</td>
           <td class="muted">{{ d.scheduled_date or '—' }}</td>
           <td><span class="badge {{ d.badge }}">{{ d.status }}</span></td>
@@ -43,16 +44,26 @@
   <div class="modal">
     <button class="modal-close" type="button" data-modal-close aria-label="Close">&times;</button>
     <div class="card-title">Update delivery #{{ d.id }}</div>
-    <p class="muted mb">Order #{{ d.sales_order_id }} · {{ d.customer_name }}</p>
+    <p class="muted mb">Order #{{ d.sales_order_id }} · {{ d.customer_name }}{% if d.address %} · {{ d.address }}{% endif %}</p>
     <form class="form" method="post" action="{{ url_for('deliveries.update', id=d.id) }}">
       <div class="form-row">
         <label class="form-label" for="status-{{ d.id }}">Status</label>
         <select id="status-{{ d.id }}" name="status">
-          {% for s in statuses %}
+          {% for s in (['Delivered'] if d.status == 'Delivered' else statuses) %}
           <option value="{{ s }}" {{ 'selected' if s == d.status }}>{{ s }}</option>
           {% endfor %}
         </select>
       </div>
+      {% if d.runs %}
+      <div class="form-row">
+        <span class="form-label">When it is delivered: which packing runs did it bring?</span>
+        <input type="hidden" name="ask_runs" value="1">
+        {% for r in d.runs %}
+        <label class="form-label"><input type="checkbox" name="run_id" value="{{ r.id }}" {{ 'checked' if r.picked }}
+          style="width:auto"> {{ r.run_code }}, {{ r.total_qty|qty }} {{ 'piece' if r.total_qty == 1 else 'pieces' }}{{ ', not recorded as sent out yet' if r.status == 'Packed' }}</label>
+        {% endfor %}
+      </div>
+      {% endif %}
       <div class="form-row">
         <label class="form-label" for="driver-{{ d.id }}">Driver / courier</label>
         <input id="driver-{{ d.id }}" name="driver" type="text" value="{{ d.driver or '' }}">

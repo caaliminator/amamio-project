@@ -11,7 +11,7 @@
     <h1 class="record-title">{{ a.name }}</h1>
     <div class="muted small">{{ a.category }}{% if a.location %} · {{ a.location }}{% endif %}</div>
   </div>
-  <span class="badge {{ a.badge }}">{{ a.condition }}</span>
+  <span class="badge {{ 'badge-muted' if gone else a.badge }}">{{ 'Disposed of' if gone else a.condition }}</span>
 </div>
 
 <div class="figures mb">
@@ -21,23 +21,55 @@
   <div class="figure {{ 'is-bad' if a.overdue }}"><div class="figure-label">Next maintenance</div><div class="figure-value" style="font-size:1rem">{{ a.next_due or '—' }}</div></div>
 </div>
 
-<div class="next-action">
+<div class="next-action" data-whats-next>
   <div class="next-action-text">
     {% if out_rows %}
       <b>{{ a.qty_out|qty }} {{ a.unit }} out right now</b>
       <span>{% for o in out_rows %}{{ o.qty|qty }} {{ o.reason|lower }}{% if o.person %} — {{ o.person }}{% endif %}{% if o.expected_return %}, back by {{ o.expected_return }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}</span>
+    {% elif gone %}
+      <b>None left</b><span>The last unit was disposed of, so it is no longer on the register. If new units come in, the Assets Maintenance Head records them IN.</span>
     {% elif a.overdue %}
-      <b>Maintenance is overdue</b><span>It was due on {{ a.next_due }}. Log the service once it is done.</span>
+      <b>Maintenance is overdue</b><span>It was due on {{ a.next_due }}. The Assets Maintenance Head logs the service once it is done.</span>
     {% else %}
-      <b>Moving this equipment?</b><span>Record it every time it leaves or comes back.</span>
+      <b>Moving this equipment?</b><span>The Assets Maintenance Head records it every time it leaves or comes back.</span>
     {% endif %}
   </div>
   <div class="flex gap-sm" style="flex-wrap:wrap">
     {% if a.available > 0 %}<a class="btn btn-ghost" href="{{ url_for('assets.move', asset_id=a.id, direction='OUT') }}">{{ icon('out', 15) }} Record OUT</a>{% endif %}
     <a class="btn {{ 'btn-primary' if a.qty_out else 'btn-ghost' }}" href="{{ url_for('assets.move', asset_id=a.id, direction='IN') }}">{{ icon('in', 15) }} Record IN</a>
-    <a class="btn {{ 'btn-primary' if (a.overdue and not a.qty_out) else 'btn-ghost' }}" href="{{ url_for('assets.maintenance', asset_id=a.id) }}">{{ icon('tools', 15) }} Log maintenance</a>
+    {% if not gone %}<a class="btn {{ 'btn-primary' if (a.overdue and not a.qty_out) else 'btn-ghost' }}" href="{{ url_for('assets.maintenance', asset_id=a.id) }}">{{ icon('tools', 15) }} Log maintenance</a>{% endif %}
   </div>
 </div>
+
+{% for l in open_logs %}
+<form method="post" action="{{ url_for('assets.maintenance_status', log_id=l.id) }}" class="card mb">
+  <div class="card-title">{{ l.type }}: {{ l.status|lower }}</div>
+  <p class="muted small">{{ l.description }}</p>
+  <div class="form-grid cols-2">
+    <div class="form-row">
+      <label class="form-label" for="st{{ l.id }}">Status</label>
+      <select id="st{{ l.id }}" name="status">{% for s in statuses %}<option {{ 'selected' if s == l.status }}>{{ s }}</option>{% endfor %}</select>
+    </div>
+    <div class="form-row">
+      <label class="form-label" for="on{{ l.id }}">Date done or planned</label>
+      <input type="date" id="on{{ l.id }}" name="performed_on" value="{{ l.performed_on }}" required>
+    </div>
+    <div class="form-row">
+      <label class="form-label" for="by{{ l.id }}">Performed by</label>
+      <input type="text" id="by{{ l.id }}" name="performed_by" value="{{ l.performed_by or '' }}" maxlength="120" required>
+    </div>
+    <div class="form-row">
+      <label class="form-label" for="co{{ l.id }}">Final cost (₱)</label>
+      <input type="number" id="co{{ l.id }}" name="cost" min="0" step="0.01" value="{{ l.cost or '' }}" placeholder="0.00">
+    </div>
+    <div class="form-row">
+      <label class="form-label" for="nx{{ l.id }}">Next maintenance date</label>
+      <input type="date" id="nx{{ l.id }}" name="next_due" value="{{ l.next_due or '' }}">
+    </div>
+  </div>
+  <button class="btn btn-ghost" type="submit">Update status</button>
+</form>
+{% endfor %}
 
 {% set chip_tone = {'Scheduled': 'amber', 'In Progress': 'blue', 'Completed': 'green-soft', 'Overdue': 'red'} %}
 <div data-ct="asset-moves">
@@ -63,7 +95,7 @@
 <div data-ct="asset-maintenance" class="mb">
 {% call ct_box('logs', 'Maintenance history', log_sub, 'amber', 'tools', log_count,
                ['Maintenance', 'Performed', 'By', 'Cost', 'Next due', 'Status'],
-               'minmax(220px, 2.2fr) minmax(130px, 1fr) minmax(120px, 1fr) minmax(90px, .7fr) minmax(110px, .8fr) minmax(110px, auto)',
+               'minmax(212px, 2.2fr) minmax(130px, 1fr) minmax(120px, 1fr) minmax(90px, .7fr) minmax(110px, .8fr) minmax(110px, auto)',
                tabbed=false) %}
   {% for l in logs %}
     {% call ct_row('logs', date=l.performed_on, search=l.type ~ ' ' ~ l.description ~ ' ' ~ (l.performed_by or '') ~ ' ' ~ (l.status or '')) %}
@@ -89,7 +121,7 @@
     <dt>Date of purchase</dt><dd>{{ a.date_of_purchase or '—' }}</dd>
     <dt>Location</dt><dd>{{ a.location or '—' }}</dd>
     <dt>Contact details</dt><dd>{{ a.contact_details or '—' }}</dd>
-    <dt>No. of years</dt><dd>{{ a.years_in_use|qty if a.years_in_use not in (none, '') else '—' }}</dd>
+    <dt>No. of years</dt><dd>{{ a.years_in_use|qty if a.get('years_in_use') not in (none, '') else '—' }}</dd>
     <dt>Cost per item</dt><dd>{{ a.cost_per_item|peso if a.cost_per_item not in (none, '') else '—' }}</dd>
     {% if a.remarks %}<dt>Remarks</dt><dd><span class="note-inline">{{ a.remarks }}</span></dd>{% endif %}
   </dl>

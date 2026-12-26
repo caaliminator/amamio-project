@@ -119,7 +119,7 @@
       <span role="columnheader">Added by</span><span role="columnheader">Date</span><span role="columnheader"></span>
     </div>
     {% for r in creations %}
-    <div class="prt-card" data-stage="records" data-date="{{ (r.created_at or '')[:10] }}"
+    <div class="prt-card" data-stage="records" data-date="{{ r.created_at|localday }}"
          data-search="{{ (r.title ~ ' ' ~ kinds.get(r.kind, r.kind) ~ ' ' ~ (r.requested_by_name or ''))|lower }}">
       <div class="prt-row" role="row">
         <div class="prt-req" role="cell">
@@ -128,7 +128,7 @@
         </div>
         <div role="cell"><span class="st-chip tone-done">{{ kinds.get(r.kind, r.kind) }}</span></div>
         <div role="cell" class="prt-date">{{ r.requested_by_name or '—' }}</div>
-        <div role="cell" class="prt-date">{{ (r.created_at or '')[:10]|longdate }}</div>
+        <div role="cell" class="prt-date">{{ r.created_at|localday|longdate }}</div>
         <div role="cell" class="prt-cell-end">
           <a class="btn {{ 'btn-primary' if can_decide else 'btn-ghost' }} btn-sm" href="{{ url_for('additions.detail', req_id=r.id) }}">{{ 'Approve or reject' if can_decide else 'Open' }} {{ icon('arrow-right', 14) }}</a>
         </div>

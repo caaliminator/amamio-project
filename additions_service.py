@@ -17,6 +17,7 @@ reason; either way the Admin is told.
 import json
 
 import db
+import prices_service
 import profiles
 import purchasing_service as pur
 import security
@@ -121,6 +122,8 @@ def clean_item(form, kind):
     cost = services._to_float(form.get("unit_cost"))
     if reorder < 0 or cost < 0:
         return None, "The reorder level and unit cost can't be negative."
+    if services.too_large(reorder, cost):
+        return None, services.too_large(reorder, cost)
     supplier_id = None
     if (form.get("supplier_id") or "").strip():
         try:
@@ -134,7 +137,7 @@ def clean_item(form, kind):
         "name": name, "category": category,
         "subcategory": " ".join((form.get("subcategory") or "").split())[:60],
         "unit": unit, "track_mode": track, "reorder_level": round(reorder, 3),
-        "unit_cost": round(cost, 2), "supplier_id": supplier_id,
+        "unit_cost": round(cost, 4), "supplier_id": supplier_id,
         "storage_location": " ".join((form.get("storage_location") or "").split())[:80]
                             or STORAGE.get(category, ""),
     }
@@ -185,7 +188,7 @@ def details(req):
                 ("Counted", services.TRACK_MODE_LABELS.get(p.get("track_mode"))),
                 ("Reorder level", services.fmt_qty(p.get("reorder_level"))
                  if p.get("reorder_level") else ""),
-                ("Unit cost", services.fmt_peso(p.get("unit_cost"))
+                ("Unit cost", services.fmt_price(p.get("unit_cost"))
                  if p.get("unit_cost") else ""),
                 ("Usual supplier", supplier.get("name") if supplier else ""),
                 ("Storage", p.get("storage_location")),
@@ -194,6 +197,7 @@ def details(req):
 
 
 # --- The flow ----------------------------------------------------------------------
+@db.atomic
 def submit(kind, payload, user):
     """The Admin sends a new record for approval.  Returns (request, error)."""
     if kind not in KINDS:
@@ -247,9 +251,12 @@ def _create(kind, payload, req, user):
     row = db.insert("raw_materials", dict(payload, stock_qty=0.0, expiry_date="",
                                           created_at=now))
     sups.ensure_link(payload.get("supplier_id"), row["id"])
+    if services._to_float(row.get("unit_cost")) > 0:
+        prices_service.log_manual(row["id"], row["unit_cost"], user["id"], "New material")
     return row, None
 
 
+@db.atomic
 def approve(req_id, user):
     """The Super Admin approves: the record is created.  (request, error)"""
     req = db.get("creation_requests", req_id)
@@ -272,6 +279,7 @@ def approve(req_id, user):
     return req, None
 
 
+@db.atomic
 def reject(req_id, user, reason):
     req = db.get("creation_requests", req_id)
     if not req:
@@ -293,6 +301,7 @@ def reject(req_id, user, reason):
     return req, None
 
 
+@db.atomic
 def withdraw(req_id, user):
     """The Admin who sent it takes it back while it is still waiting."""
     req = db.get("creation_requests", req_id)

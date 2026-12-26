@@ -19,9 +19,9 @@
                empty='No employee here matches.') %}
   {% for r in pending %}
     {% set href = url_for('additions.detail', req_id=r.id) %}
-    {% call ct_row('pending', href=href, date=r.created_at, search=r.title ~ ' ' ~ (r.requested_by_name or '')) %}
+    {% call ct_row('pending', href=href, date=r.created_at|localday, search=r.title ~ ' ' ~ (r.requested_by_name or '')) %}
       {% call ct_lead('users', r.title, href) %}Added by {{ r.requested_by_name or '—' }}{% endcall %}
-      <div role="cell" class="prt-date">{{ (r.created_at or '')[:10]|longdate if r.created_at else '—' }}</div>
+      <div role="cell" class="prt-date">{{ r.created_at|localday|longdate if r.created_at else '—' }}</div>
       <div role="cell" class="prt-cell-end"><a class="btn btn-primary btn-sm" href="{{ href }}">Approve or reject {{ icon('arrow-right', 14) }}</a></div>
     {% endcall %}
   {% endfor %}

@@ -264,8 +264,24 @@
   document.addEventListener("submit", function (e) {
     var form = e.target;
     if (e.defaultPrevented || form.hasAttribute("data-wizard")) return;
-    askBeforeSubmit(e, form);
+    if (askBeforeSubmit(e, form)) return;
+    // Sent: its button waits, so a second click doesn't save it twice.
+    if ((form.getAttribute("method") || "").toLowerCase() !== "post") return;
+    var btn = e.submitter || form.querySelector('[type=submit], button:not([type])');
+    setTimeout(function () {        // after the button's own value was sent
+      if (e.defaultPrevented || !btn || btn.disabled) return;
+      btn.disabled = true;
+      btn.setAttribute("data-sending", "");
+      setTimeout(wakeButtons, 8000);  // a download leaves the page as it is
+    }, 0);
   });
+  function wakeButtons() {
+    document.querySelectorAll("[data-sending]").forEach(function (b) {
+      b.disabled = false;
+      b.removeAttribute("data-sending");
+    });
+  }
+  window.addEventListener("pageshow", wakeButtons);   // back button
   // Links and plain buttons with a data-confirm question (submit buttons
   // are asked by the form above).
   document.addEventListener("click", function (e) {
@@ -765,6 +781,9 @@
     var pageable = !table.hasAttribute("data-no-paginate") && rows.length > PAGE_SIZE;
     if (!filterable && !pageable) return;
     table.dataset.paged = "1";
+    // Group heading rows have no cells to read: a table that is only split
+    // into pages, not filtered, looks nothing up.
+    if (!filterable) heads = [];
     // The date column: the first one mostly holding dates.
     var dateCol = -1;
     heads.forEach(function (th, ci) {
@@ -886,11 +905,12 @@
       return t ? t.textContent.trim() : el.value;
     }
     if (el.type === "checkbox") return el.checked ? "Yes" : "No";
-    if (el.type === "date") {
-      // As the |longdate filter writes it: "Nov. 8, 2026".
-      var dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(el.value);
+    if (el.type === "date" || el.type === "datetime-local") {
+      // As the |longdate filter writes it: "Nov. 8, 2026", with the time.
+      var dm = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(el.value);
       var MON = ["Jan.", "Feb.", "Mar.", "Apr.", "May", "June", "July", "Aug.", "Sept.", "Oct.", "Nov.", "Dec."];
-      return dm ? MON[+dm[2] - 1] + " " + (+dm[3]) + ", " + dm[1] : el.value;
+      return !dm ? el.value : MON[+dm[2] - 1] + " " + (+dm[3]) + ", " + dm[1] +
+        (dm[4] ? ", " + (+dm[4] % 12 || 12) + ":" + dm[5] + (+dm[4] < 12 ? " AM" : " PM") : "");
     }
     if (el.type === "file") return !el.files || !el.files.length ? ""
       : el.files.length === 1 ? el.files[0].name : el.files.length + " files";
@@ -901,7 +921,8 @@
   function esc(value) {
     var d = document.createElement("div");
     d.textContent = value === null || value === undefined ? "" : String(value);
-    return d.innerHTML;
+    // Quotes too, so it is safe inside an attribute.
+    return d.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function initWizard(form) {
@@ -969,6 +990,9 @@
       var err = step.querySelector(".wz-error");
       err.textContent = message || "";
       err.classList.toggle("is-shown", !!message);
+      // It stands at the end of the step, where the button bar of a phone
+      // covers it.
+      if (message) err.scrollIntoView({ block: "center" });
     }
 
     function validate(step) {
@@ -1106,11 +1130,21 @@
       // Fields in skipped steps must not be submitted.
       steps.forEach(function (s, i) {
         if (vis.indexOf(i) === -1) {
-          fieldsOf(s).forEach(function (el) { el.disabled = true; });
+          fieldsOf(s).forEach(function (el) { el.disabled = true; skipped.push(el); });
         }
       });
       submitBtn.disabled = true;
       submitBtn.textContent = "Saving…";
+    });
+    // Back to this page as it was left (the browser's Back button): it can
+    // be sent again.
+    var skipped = [];
+    window.addEventListener("pageshow", function (e) {
+      if (!e.persisted) return;
+      submitBtn.disabled = false;
+      submitBtn.textContent = form.getAttribute("data-submit-label") || "Save";
+      skipped.forEach(function (el) { el.disabled = false; });
+      skipped = [];
     });
 
     var start = parseInt(form.getAttribute("data-wizard-start") || "0", 10) || 0;
@@ -1421,9 +1455,17 @@
     document.addEventListener("input", function (e) {
       if (!e.target.classList.contains("combo-input")) return;
       var combo = comboOf(e.target);
-      sync(combo);
+      if (!sync(combo)) combo.__picked = null;    // the same option can be picked again
       if (e.target.value.trim()) open(combo);
       else close(combo);
+    });
+    // A box the server filled in: leaving it unchanged is not a new choice.
+    document.addEventListener("focusin", function (e) {
+      if (!e.target.classList || !e.target.classList.contains("combo-input")) return;
+      var combo = comboOf(e.target);
+      if (combo.__picked !== undefined) return;
+      var match = sync(combo);
+      combo.__picked = match ? match.v : null;
     });
     // A click / tap on the box opens the list; a second click closes it.
     document.addEventListener("click", function (e) {
@@ -1514,7 +1556,7 @@
       var o = sel.options[sel.selectedIndex];
       return o && sel.value !== "" ? o.textContent.trim() : "";
     }
-    function show() { input.value = textOf(); input.disabled = sel.disabled; }
+    function show() { input.value = textOf(); input.disabled = sel.disabled; combo.__picked = sel.value; }
     sel.__syncTypable = show;
     function set(v) {
       if (sel.value === v) return;
@@ -1912,10 +1954,19 @@
     }
   });
 
+  // A long amount in a figures tile is written smaller, so it fits.
+  whenReady(function () {
+    document.querySelectorAll(".figure-value").forEach(function (el) {
+      if (el.textContent.trim().length > 9) el.classList.add("is-long");
+    });
+  });
+
   /* Expose a tiny namespace for inline page scripts. */
   window.IMS = {
     initWizards: initWizards,
     esc: esc,
+    // To the centavo, half a centavo up: the same sum as services.centavos.
+    centavos: function (v) { return Math.round(Number((v * 100).toFixed(4))) / 100; },
     openModal: openModal,
     closeModal: function (id) {
       var m = document.getElementById(id);

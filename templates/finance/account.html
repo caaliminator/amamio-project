@@ -49,47 +49,50 @@
 
 {% if can('accounts_transact') %}
 {% if account.active %}
+{# After an error: what was typed (entry_form). #}
+{% set f = entry_form or {} %}
+{% set went = f.get('direction') or 'in' %}
 <form class="card mb" method="post" action="{{ url_for('finance.entry', account_id=account.id) }}" id="entryForm">
   <div class="card-title">Record money in / out</div>
   <div class="form-row">
     <div class="form-label">What happened?</div>
     <div class="chip-choices">
-      <label class="chip-choice"><input type="radio" name="direction" value="in" checked><span>Money in</span></label>
-      <label class="chip-choice"><input type="radio" name="direction" value="out"><span>Money out</span></label>
-      {% if others %}<label class="chip-choice"><input type="radio" name="direction" value="{{ transfer }}"><span>Transfer to another account</span></label>{% endif %}
+      <label class="chip-choice"><input type="radio" name="direction" value="in" {{ 'checked' if went not in ('out', transfer) }}><span>Money in</span></label>
+      <label class="chip-choice"><input type="radio" name="direction" value="out" {{ 'checked' if went == 'out' }}><span>Money out</span></label>
+      {% if others %}<label class="chip-choice"><input type="radio" name="direction" value="{{ transfer }}" {{ 'checked' if went == transfer }}><span>Transfer to another account</span></label>{% endif %}
     </div>
   </div>
   <div class="form-grid cols-2">
     <div class="form-row" data-for="in">
       <label class="form-label">Kind</label>
-      <select name="kind" data-kinds="in">{% for k in entry_kinds['in'] %}<option>{{ k }}</option>{% endfor %}</select>
+      <select name="kind" data-kinds="in">{% for k in entry_kinds['in'] %}<option {{ 'selected' if f.get('kind') == k }}>{{ k }}</option>{% endfor %}</select>
     </div>
     <div class="form-row" data-for="out" hidden>
       <label class="form-label">Kind</label>
-      <select name="kind" data-kinds="out" disabled>{% for k in entry_kinds['out'] %}<option>{{ k }}</option>{% endfor %}</select>
+      <select name="kind" data-kinds="out" disabled>{% for k in entry_kinds['out'] %}<option {{ 'selected' if f.get('kind') == k }}>{{ k }}</option>{% endfor %}</select>
     </div>
     <div class="form-row" data-for="{{ transfer }}" hidden>
       <label class="form-label">To account <span class="req">*</span></label>
       <select name="to_account_id" disabled>
-        {% for a in others %}<option value="{{ a.id }}">{{ a.name }} · {{ a.balance|peso }}</option>{% endfor %}
+        {% for a in others %}<option value="{{ a.id }}" {{ 'selected' if f.get('to_account_id') == a.id|string }}>{{ a.name }} · {{ a.balance|peso }}</option>{% endfor %}
       </select>
     </div>
     <div class="form-row">
       <label class="form-label">Amount (₱) <span class="req">*</span></label>
-      <input type="number" name="amount" min="0.01" step="0.01" inputmode="decimal" required placeholder="0.00">
+      <input type="number" name="amount" min="0.01" step="0.01" inputmode="decimal" required value="{{ f.get('amount') or '' }}" placeholder="0.00">
     </div>
     <div class="form-row">
       <label class="form-label">Date</label>
-      <input type="date" name="entry_date" max="{{ today }}" value="{{ today }}">
+      <input type="date" name="entry_date" max="{{ today }}" value="{{ f.get('entry_date') or today }}">
     </div>
     <div class="form-row">
       <label class="form-label">Reference</label>
-      <input type="text" name="reference" maxlength="80" placeholder="Deposit slip, OR no., etc. · optional">
+      <input type="text" name="reference" maxlength="80" value="{{ f.get('reference') or '' }}" placeholder="Deposit slip, OR no., etc. · optional">
     </div>
   </div>
   <div class="form-row">
     <label class="form-label">Notes</label>
-    <input type="text" name="notes" maxlength="200" placeholder="Optional">
+    <input type="text" name="notes" maxlength="200" value="{{ f.get('notes') or '' }}" placeholder="Optional">
   </div>
   <button class="btn btn-primary" type="submit">Record</button>
 </form>
@@ -106,14 +109,16 @@
   }
   form.querySelectorAll("[name=direction]").forEach(function (r) { r.addEventListener("change", sync); });
   sync();
+  {% if entry_form %}form.scrollIntoView();{% endif %}
 })();
 </script>
 {% endif %}
 
-<details class="card mb">
+<details class="card mb" id="editAccount" {{ 'open' if edit_form }}>
   <summary class="card-title" style="cursor:pointer">Change account details</summary>
-  {{ account_form(url_for('finance.edit_account', account_id=account.id), account, kinds, today, 'Save changes') }}
+  {{ account_form(url_for('finance.edit_account', account_id=account.id), edit_form or account, kinds, today, 'Save changes') }}
 </details>
+{% if edit_form %}<script>document.getElementById("editAccount").scrollIntoView();</script>{% endif %}
 
 <form method="post" action="{{ url_for('finance.toggle_account', account_id=account.id) }}"
       {% if account.active %}data-confirm="Close {{ account.name }}? It stays on record, but payments can't be made from it."{% endif %}>

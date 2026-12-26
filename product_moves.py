@@ -16,16 +16,20 @@ from security import current_user, module_required
 product_moves_bp = Blueprint("product_moves", __name__)
 
 
-def _products():
-    return sorted(db.read("products"),
-                  key=lambda p: (p.get("product_group") or "",
-                                 p.get("sort_order") or 0, p.get("name") or ""))
+def _products(sellable=False):
+    """Every product (an old one may still come back IN), or only what can
+    still go OUT: the ones made now and archived ones with stock left."""
+    rows = services.sellable_products() if sellable else [
+        dict(p, label=services.product_label(p), archived=not services.is_active(p))
+        for p in db.read("products")]
+    return sorted(rows, key=lambda p: (p.get("product_group") or "",
+                                       p.get("sort_order") or 0, p.get("name") or ""))
 
 
 @product_moves_bp.route("/")
 @module_required("product_moves")
 def index():
-    products = _products()
+    products = _products(sellable=True)
     groups, index = [], {}
     for p in products:
         g = p.get("product_group") or "Others"
@@ -68,9 +72,13 @@ def move():
         start = 2
     elif form.get("product_id") and form.get("direction") in ("IN", "OUT"):
         start = 2       # from the list: straight to "how much"
+    # Every product may come IN; the page itself leaves out, once OUT is
+    # chosen, the archived ones with nothing left (data-in-only).
+    can_go_out = {p["id"] for p in services.sellable_products()}
     return render_template(
         "product_moves/move.html", form=form, start=start,
-        products=_products(),
+        products=[dict(p, in_only=p["id"] not in can_go_out, measured=bool(services._goods_measure(p.get("unit"))))
+                  for p in _products(sellable=form.get("direction") == "OUT")],
         in_reasons=services.PRODUCT_IN_REASONS,
         out_reasons=services.PRODUCT_OUT_REASONS)
 
@@ -107,8 +115,8 @@ def report_download(fmt):
         summary.append([
             row["product_name"], row["group"], row["unit"], row["opening"],
             row["total_in"], row["total_out"], row["closing"],
-            "; ".join("%s %g" % kv for kv in row["in_detail"]),
-            "; ".join("%s %g" % kv for kv in row["out_detail"]),
+            "; ".join("%s %.10g" % kv for kv in row["in_detail"]),
+            "; ".join("%s %.10g" % kv for kv in row["out_detail"]),
             "Ledger doesn't add up to stock" if row["mismatch"] else ""])
     moves = [["Date", "Product", "IN / OUT", "Qty", "Unit", "Reason",
               "Reference", "Person", "Recorded by"]]

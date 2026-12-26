@@ -6,12 +6,12 @@
 
 <div class="wz-count">Dispensing and weighing</div>
 <h1 class="wz-title">Who weighed and who checked?</h1>
-<p class="wz-hint">{{ rec.product_name }} · batch of {{ rec.batch_size|qty(rec.unit) }}. Weigh each ingredient, then sign it off. Usually the same two people do every line.</p>
+<p class="wz-hint">{{ rec.title }} · batch of {{ rec.planned_text }}. Weigh each ingredient, then sign it off. Usually the same two people do every line.</p>
 
 {% if shortages %}
 <div class="wz-error is-shown" style="margin:0 0 16px">
   Heads-up: {% for s in shortages %}{{ s.name }} needs {{ s.required|qty(s.unit) }}, only {{ s.available|qty(s.unit) }} on hand{{ '; ' if not loop.last }}{% endfor %}.
-  You can sign off now, but the batch cannot be finished until stock is received.
+  You can sign off now. Before the batch is finished: {{ advice }}{% if can('catalog') and shortages|selectattr('source', 'equalto', 'leftover')|list %} <a href="{{ url_for('catalog.materials') }}">Open Materials</a>{% endif %}
 </div>
 {% endif %}
 

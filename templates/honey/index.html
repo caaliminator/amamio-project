@@ -34,7 +34,9 @@
 
 <div data-ct="honey">
 {{ ct_topbar(tabs=tabs, search="Search containers, suppliers, batches…", dates=[('data-date', 'Received')],
-             filters=[('data-source', 'Supplier / source', sources|unique|sort)]) }}
+             filters=[('data-source', 'Supplier / source', sources|unique|sort),
+                      ('data-location', 'Harvest location', containers|map(attribute='harvest_location')|select|unique|sort),
+                      ('data-tree', 'Tree type', containers|map(attribute='tree_type')|select|unique|sort)]) }}
 
 {% for key, label, sub, tone, ico, rows in groups if rows or key == 'todo' %}
 {% call ct_box(key, label, sub, tone, ico, rows|length, ['Container', 'From', 'Received', 'Moisture', 'Not yet used', 'Result', ''],
@@ -44,10 +46,10 @@
     {% set pending = c.status == 'Pending QC' %}
     {% set href = url_for('honey.qc', container_id=c.id) if pending else url_for('honey.container', container_id=c.id) %}
     {% call ct_row(key, href=href, date=c.received_date,
-                   search=(c.container_code or '') ~ ' ' ~ (c.supplier_name or c.source or '') ~ ' ' ~ (c.batch_ref or '') ~ ' ' ~ c.status,
-                   data={'source': c.supplier_name or c.source}) %}
+                   search=(c.container_code or '') ~ ' ' ~ (c.supplier_name or c.source or '') ~ ' ' ~ (c.batch_ref or '') ~ ' ' ~ c.harvest_location ~ ' ' ~ c.tree_type ~ ' ' ~ c.status,
+                   data={'source': c.supplier_name or c.source, 'location': c.harvest_location, 'tree': c.tree_type}) %}
       {{ ct_lead('honey', 'Honey — ' ~ c.net_weight_kg|qty('kg'), href, code=c.container_code) }}
-      <div role="cell" class="prt-date">{{ c.supplier_name or c.source or '—' }}{% if c.batch_ref %}<div class="prt-small">{{ c.batch_ref }}</div>{% endif %}</div>
+      <div role="cell" class="prt-date">{{ c.supplier_name or c.source or '—' }}{% if c.harvest_location or c.tree_type %}<div class="prt-small">{{ [c.harvest_location, c.tree_type]|select|join(' · ') }}</div>{% endif %}{% if c.batch_ref %}<div class="prt-small">{{ c.batch_ref }}</div>{% endif %}</div>
       <div role="cell" class="prt-date">{{ c.received_date|longdate if c.received_date else '—' }}</div>
       <div role="cell" class="prt-num">{{ '%s%%'|format(c.moisture_pct) if c.moisture_pct is not none else '—' }}</div>
       <div role="cell" class="prt-num">{{ c.remaining_kg|qty('kg') if c.status in ('Pass', 'Failed') and c.remaining_kg > 0 else '—' }}</div>
@@ -72,6 +74,23 @@
   <p class="muted">Log the honey containers when they arrive — each is then checked for moisture and appearance.</p>
   <a class="btn btn-primary mt" href="{{ url_for('honey.new') }}">Log honey containers</a>
 </div></div>
+{% endif %}
+
+{% if origins and origins[0].rows %}
+<div class="section-label">Passed and failed honey by origin</div>
+<div class="origin-two mb">
+  {% for o in origins %}
+  <div class="card">
+    <div class="card-title">{{ o.title }}</div>
+    <div class="legend">{% for name, color in origin_colors.items() %}<span><i style="background:{{ color }}"></i>{{ name }}</span>{% endfor %}</div>
+    {{ o.chart }}
+    <div class="table-wrap mt"><table class="table" data-no-filter>
+      <thead><tr><th>{{ o.what }}</th><th class="num">Passed</th><th class="num">Failed</th><th class="num">Pass rate</th></tr></thead>
+      <tbody>{% for r in o.rows %}<tr><td>{{ r.label }}</td><td class="num">{{ r.passed|qty('kg') }}</td><td class="num">{{ r.failed|qty('kg') }}</td><td class="num">{{ r.pass_rate }}%</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div>
+  {% endfor %}
+</div>
 {% endif %}
 
 {% if routing %}

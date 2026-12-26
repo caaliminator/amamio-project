@@ -20,13 +20,14 @@
 </div>
 
 <div class="figures mb">
-  <div class="figure is-good"><div class="figure-label">Net sales added</div><div class="figure-value">{{ net|peso }}</div></div>
+  <div class="figure is-good"><div class="figure-label">Net sales in it</div><div class="figure-value">{{ net|peso }}</div></div>
   <div class="figure"><div class="figure-label">Orders</div><div class="figure-value">{{ orders }}</div></div>
-  <div class="figure"><div class="figure-label">Lines saved</div><div class="figure-value">{{ rows|length }}</div></div>
+  <div class="figure"><div class="figure-label">Sales lines in it</div><div class="figure-value">{{ rows|length }}</div></div>
 </div>
 
 <form method="post" action="{{ url_for('platforms.import_delete', import_id=record.id) }}"
-      data-confirm="Remove this upload and the {{ rows|length }} sales line(s) it added?">
+      data-confirm="Remove this upload and {{ only_here }} sales line(s)?"
+      data-confirm-text="{% if only_here < rows|length %}The other {{ rows|length - only_here }} line(s) stay, with the values of the newest upload that is left. {% endif %}This can't be undone.">
   <button class="btn btn-ghost btn-sm" type="submit">Remove this upload</button>
 </form>
 </div>

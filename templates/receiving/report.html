@@ -27,7 +27,7 @@
         <td class="nowrap">{{ r.received_date|mdy }}</td>
         <td>{{ r.supplier_name }}</td>
         <td>{{ r.po_dr }}</td>
-        <td class="doc-item"><a href="{{ line_url }}">{{ r.material_name }}</a>{% if r.boxes > 1 %}<span class="sub-line">{{ r.boxes }} boxes</span>{% endif %}</td>
+        <td class="doc-item"><a href="{{ line_url }}">{{ r.material_name }}</a>{% if r.boxes > 1 %}<span class="sub-line">{{ r.boxes }} {{ 'containers' if r.containers else 'boxes' }}</span>{% endif %}</td>
         <td>{{ r.lot_no }}</td>
         <td class="num">{{ r.qty|qty }}</td>
         <td>{{ r.unit }}</td>
@@ -38,8 +38,8 @@
         <td>{{ r.coa }}</td>
         <td>{{ r.sampling }}</td>
         <td><b>{{ r.acceptance }}</b>
-          {% if r.good_qty or r.unusable_qty or r.damaged_qty %}<span class="sub-line">{{ r.good_qty|qty }} usable{% if r.unusable_qty %}, {{ r.unusable_qty|qty }} unusable{% endif %}{% if r.damaged_qty %}, {{ r.damaged_qty|qty }} damaged{% endif %}</span>{% endif %}
-          {% if r.pending %}<span class="sub-line">{{ r.pending }} box(es) not inspected yet</span>{% endif %}</td>
+          {% if r.good_qty or r.held_qty or r.rejected_qty or r.unusable_qty or r.damaged_qty %}<span class="sub-line">{{ r.good_qty|qty }} usable{% if r.held_qty %}, {{ r.held_qty|qty }} on hold{% endif %}{% if r.rejected_qty %}, {{ r.rejected_qty|qty }} rejected{% endif %}{% if r.unusable_qty %}, {{ r.unusable_qty|qty }} unusable{% endif %}{% if r.damaged_qty %}, {{ r.damaged_qty|qty }} damaged{% endif %}</span>{% endif %}
+          {% if r.pending %}<span class="sub-line">{{ r.pending }} {{ 'container(s) not checked yet' if r.containers else 'box(es) not inspected yet' }}</span>{% endif %}</td>
         <td>{{ r.remarks }}</td>
         <td>{{ r.action }}</td>
         <td>{{ r.inspected_by }}</td>

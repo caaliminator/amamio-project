@@ -38,7 +38,7 @@
   </section>
 
   <section class="wz-step" data-title="Count what is on the shelf" id="stepCount"
-           data-hint="Type the physical count for each item. Leave an item blank if you didn't count it.">
+           data-hint="Type the physical count for each item. Leave an item blank if you didn't count it. Do not count what was released to the packing teams: it is their stock.">
     <div class="wz-body">
       {% for key, label in categories %}
       <div class="count-cat" data-cat="{{ key }}" style="display:none">
@@ -48,7 +48,8 @@
           {% for m in rows %}
           <div class="count-line">
             <span class="cl-name">{{ m.name }}</span>
-            <span class="cl-sys" data-sys='{{ system[m.id]|tojson }}' data-unit="{{ m.unit }}">System: —</span>
+            {% set out = {} %}{% for p in periods %}{% if with_teams[p][m.id] %}{% set _ = out.update({p: with_teams[p][m.id]}) %}{% endif %}{% endfor %}
+            <span class="cl-sys" {% if out %}data-teams='{{ out|tojson }}' {% endif %}data-sys='{{ system[m.id]|tojson }}' data-unit="{{ m.unit }}">System: —</span>
             <input type="number" name="count_{{ m.id }}" min="0" step="0.001" inputmode="decimal"
                    aria-label="Physical count of {{ m.name }}" placeholder="{{ m.unit }}" data-name="{{ m.name }}"
                    value="{{ form.get('count_' ~ m.id, '') }}">
@@ -114,6 +115,7 @@
       var sys = (JSON.parse(sysEl.getAttribute("data-sys") || "{}") || {})[period()];
       out.push({ row: row, input: input, name: input.getAttribute("data-name"),
                  unit: sysEl.getAttribute("data-unit"), sys: sys || 0,
+                 teams: (JSON.parse(sysEl.getAttribute("data-teams") || "{}") || {})[period()] || 0,
                  counted: input.value === "" ? null : parseFloat(input.value) });
     });
     return out;
@@ -126,7 +128,8 @@
       box.querySelectorAll("input").forEach(function (i) { i.disabled = !on; });
     });
     lines().forEach(function (l) {
-      l.row.querySelector(".cl-sys").textContent = "System: " + n(l.sys) + " " + l.unit;
+      l.row.querySelector(".cl-sys").textContent = "System: " + n(l.sys) + " " + l.unit +
+        (l.teams ? " · with packing teams: " + n(l.teams) + " (don't count)" : "");
       l.row.classList.toggle("is-even", l.counted !== null && n(l.counted - l.sys) === 0);
       l.row.classList.toggle("is-off", l.counted !== null && n(l.counted - l.sys) !== 0);
     });
